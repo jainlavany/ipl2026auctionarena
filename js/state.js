@@ -570,34 +570,15 @@ export function skipCurrentPlayer(teamId) {
   const allSkipped = eligibleToSkip.length > 0 && eligibleToSkip.every((id) => state.skippedTeamIds.includes(id));
 
   if (allSkipped) {
-    if (state.aiEnabled && !state.myClientId) {
-      const nextAmt = getNextBidAmount(state.currentBid, state.currentPlayer.activeBasePrice, state.highestBidderId !== null);
-      const aiIds = new Set(state.teams.map((t) => t.id).filter((id) => id !== state.myTeamId));
-      const aiWinner = pickNextAiBidder({
-        teams: state.teams,
-        aiTeamIds: aiIds,
-        player: state.currentPlayer,
-        nextBid: nextAmt,
-        highestBidderId: state.highestBidderId,
-        skippedTeamIds: state.skippedTeamIds,
-        bidHistory: state.bidHistory || [],
-        difficulty: state.aiDifficulty || 'medium'
-      });
-      if (aiWinner) {
-        if (aiBidTimeout) clearTimeout(aiBidTimeout);
-        aiBidTimeout = setTimeout(() => {
-          if (state.phase === 'live' && state.currentPlayer) {
-            placeBid(aiWinner);
-          }
-        }, 380);
-        onStateChange();
-        return;
-      }
+    // Every real player skipped: cancel pending AI bids & assign immediately to current leader (or UNSOLD)
+    if (aiBidTimeout) {
+      clearTimeout(aiBidTimeout);
+      aiBidTimeout = null;
     }
     onNotify(
       state.highestBidderId
-        ? `All other participants skipped — hammered SOLD to ${state.highestBidderId}!`
-        : `All participants skipped — ${state.currentPlayer.name} eliminated (UNSOLD).`,
+        ? `All players skipped — hammered SOLD to ${state.highestBidderId} immediately!`
+        : `All players skipped — ${state.currentPlayer.name} goes UNSOLD.`,
       'info'
     );
     resolveCurrentPlayerAutomatically();

@@ -753,14 +753,10 @@ export class AuctionRoom {
     const allSkipped = eligibleToSkip.length > 0 && eligibleToSkip.every((id) => this.state.skippedTeamIds.includes(id));
 
     if (allSkipped) {
-      if (this.state.aiEnabled && this.state.aiNextTeamId) {
-        this.state.aiNextBidAt = Date.now() + 450;
-        await this.setNextLiveAlarm();
-        await this.saveState();
-        this.broadcastBidTick();
-      } else {
-        await this.resolveLivePlayer();
-      }
+      // Every real player skipped: stop all further AI bidding & immediately assign to current leader (or UNSOLD)
+      this.state.aiNextBidAt = null;
+      this.state.aiNextTeamId = null;
+      await this.resolveLivePlayer();
     } else {
       await this.saveState();
       this.broadcastBidTick();
@@ -851,11 +847,19 @@ export class AuctionRoom {
       return;
     }
 
-    // Otherwise auto-skip current lot for this ended team
+    // Otherwise auto-skip current lot for this ended team; if all remaining active humans already skipped, hammer immediately!
     if (this.state.phase === 'live' && this.state.currentEntry) {
       if (!this.state.skippedTeamIds) this.state.skippedTeamIds = [];
       if (!this.state.skippedTeamIds.includes(meta.teamId)) {
         this.state.skippedTeamIds.push(meta.teamId);
+      }
+      const endedSet = new Set(this.state.endedTeamIds || []);
+      const activeHumans = Object.keys(this.state.claimedTeams).filter((id) => !endedSet.has(id) && id !== this.state.highestBidderId);
+      if (activeHumans.length > 0 && activeHumans.every((id) => this.state.skippedTeamIds.includes(id))) {
+        this.state.aiNextBidAt = null;
+        this.state.aiNextTeamId = null;
+        await this.resolveLivePlayer();
+        return;
       }
     }
     await this.saveState();

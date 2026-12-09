@@ -2,15 +2,18 @@
 // Live IPL Auctioneer Voice Announcer (Web Speech API — ₹0 Free)
 // - Natural Indian currency pronunciation ("2 crore", "50 lakh")
 // - Automatic Mic Echo-Guard (stays silent while user's Voice Mic is ON)
-// - Clean queue cancellation so calls never pile up
+// - Chromium/Linux/Mobile safe: debounced cancel->speak + resume() + GC pin
 // =========================================================
 
 const STORAGE_KEY = 'ipl26_announcer_enabled';
 
-let announcerEnabled = false;
+let announcerEnabled = true;
 let micActiveChecker = () => false;
 let preferredVoice = null;
 let lastSpokenGoingKey = '';
+let speakTimer = null;
+let activeUtterance = null; // Pin reference to prevent Chrome GC cutoff
+let gestureUnlocked = false;
 
 const TEAM_SPOKEN_NAMES = {
   CSK: 'Chennai Super Kings',
@@ -41,16 +44,31 @@ function loadPreferredVoice() {
   return preferredVoice;
 }
 
+function unlockSpeechOnFirstGesture() {
+  if (gestureUnlocked || !isSpeechSupported()) return;
+  gestureUnlocked = true;
+  try {
+    loadPreferredVoice();
+    window.speechSynthesis.resume();
+  } catch (_) {}
+}
+
 export function initAnnouncer({ isMicOnFn } = {}) {
   if (typeof isMicOnFn === 'function') micActiveChecker = isMicOnFn;
   try {
-    announcerEnabled = localStorage.getItem(STORAGE_KEY) === '1';
+    const saved = localStorage.getItem(STORAGE_KEY);
+    // Default ON unless user explicitly turned it OFF ('0')
+    announcerEnabled = saved !== '0';
   } catch (_) {
-    announcerEnabled = false;
+    announcerEnabled = true;
   }
   if (isSpeechSupported()) {
     loadPreferredVoice();
     window.speechSynthesis.onvoiceschanged = () => loadPreferredVoice();
+    if (typeof document !== 'undefined') {
+      document.addEventListener('pointerdown', unlockSpeechOnFirstGesture, { once: true, passive: true });
+      document.addEventListener('keydown', unlockSpeechOnFirstGesture, { once: true, passive: true });
+    }
   }
 }
 
@@ -65,6 +83,7 @@ export function toggleAnnouncer() {
     localStorage.setItem(STORAGE_KEY, announcerEnabled ? '1' : '0');
   } catch (_) {}
   if (announcerEnabled) {
+    gestureUnlocked = true;
     loadPreferredVoice();
     speakNow('Auctioneer voice live!', true);
   } else {
@@ -74,6 +93,11 @@ export function toggleAnnouncer() {
 }
 
 export function stopAnnouncer() {
+  if (speakTimer) {
+    clearTimeout(speakTimer);
+    speakTimer = null;
+  }
+  activeUtterance = null;
   if (!isSpeechSupported()) return;
   try {
     window.speechSynthesis.cancel();
@@ -99,16 +123,44 @@ export function speakNow(text, force = false) {
   // Echo-guard: never speak out loud when user's voice-chat microphone is live
   if (!force && micActiveChecker()) return;
 
+  const synth = window.speechSynthesis;
+  if (speakTimer) {
+    clearTimeout(speakTimer);
+    speakTimer = null;
+  }
+
+  const doSpeak = () => {
+    try {
+      if (synth.paused) synth.resume();
+      const utter = new SpeechSynthesisUtterance(text);
+      const voice = preferredVoice || loadPreferredVoice();
+      if (voice) utter.voice = voice;
+      utter.lang = voice?.lang || 'en-IN';
+      utter.rate = 1.06;
+      utter.pitch = 1.02;
+      utter.volume = 0.94;
+      utter.onend = () => {
+        if (activeUtterance === utter) activeUtterance = null;
+      };
+      utter.onerror = () => {
+        if (activeUtterance === utter) activeUtterance = null;
+      };
+      activeUtterance = utter;
+      synth.speak(utter);
+    } catch (_) {}
+  };
+
   try {
-    window.speechSynthesis.cancel();
-    const utter = new SpeechSynthesisUtterance(text);
-    const voice = preferredVoice || loadPreferredVoice();
-    if (voice) utter.voice = voice;
-    utter.lang = voice?.lang || 'en-IN';
-    utter.rate = 1.06;
-    utter.pitch = 1.02;
-    utter.volume = 0.92;
-    window.speechSynthesis.speak(utter);
+    if (synth.speaking || synth.pending) {
+      synth.cancel();
+      // Small delay prevents Chromium/Linux bug where speak() right after cancel() is dropped
+      speakTimer = setTimeout(() => {
+        speakTimer = null;
+        doSpeak();
+      }, 45);
+    } else {
+      doSpeak();
+    }
   } catch (_) {}
 }
 
