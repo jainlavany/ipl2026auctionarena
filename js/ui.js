@@ -14,6 +14,7 @@ import {
   formatPrice,
   getEffectiveRetentionCost,
   getEffectiveSquadSize,
+  getMaxSafeBid,
   getMinReserveNeeded,
   getNextBidAmount,
   getOverseasCount,
@@ -188,9 +189,16 @@ export function render(timerOnly = false) {
   document.querySelectorAll('.tab-btn').forEach((btn) => {
     const active = btn.dataset.tab === state.activeTab;
     btn.className = active
-      ? 'tab-btn shrink-0 px-3 py-2.5 text-[11px] sm:text-xs font-mono-num font-bold uppercase tracking-wider border-b-2 border-[#facc15] text-[#facc15]'
-      : 'tab-btn shrink-0 px-3 py-2.5 text-[11px] sm:text-xs font-mono-num font-semibold uppercase tracking-wider border-b-2 border-transparent text-neutral-400 hover:text-white';
+      ? 'tab-btn shrink-0 px-3 py-2.5 text-[11px] sm:text-xs font-mono-num font-bold uppercase tracking-wider border-b-2 border-[#facc15] text-[#facc15] inline-flex items-center gap-1.5'
+      : 'tab-btn shrink-0 px-3 py-2.5 text-[11px] sm:text-xs font-mono-num font-semibold uppercase tracking-wider border-b-2 border-transparent text-neutral-400 hover:text-white inline-flex items-center gap-1.5';
   });
+
+  const tradeBadge = document.getElementById('tradePendingBadge');
+  if (tradeBadge) {
+    const incomingCount = (state.tradeProposals || []).filter((p) => p.toTeamId === state.myTeamId).length;
+    tradeBadge.textContent = String(incomingCount);
+    tradeBadge.classList.toggle('hidden', incomingCount <= 0);
+  }
 
   ['floor', 'retained', 'pool', 'sold', 'unsold', 'ratings'].forEach((t) => {
     const id = 'view' + t.charAt(0).toUpperCase() + t.slice(1);
@@ -200,7 +208,9 @@ export function render(timerOnly = false) {
   renderAuctionStatus();
   updateTimerUI();
   renderRtmBanner();
+  renderWatchlistOnDeckBanner();
   renderPlayerStage();
+  renderCommentaryStrip();
   renderBidButtons();
   renderBidLog();
   renderFranchises();
@@ -472,7 +482,7 @@ function renderPlayerStage() {
           All auction pool lots have been processed. Open the Ratings tab to inspect the final franchise leaderboard and best value steals.
         </p>
         <button id="openRatingsFromFinishBtn" class="stadium-bid-btn mt-5 px-7 py-3 text-lg">
-          VIEW FINAL RATINGS →
+          RATINGS · TRADE WINDOW · SEASON SIM →
         </button>
       </div>
     `;
@@ -494,6 +504,17 @@ function renderPlayerStage() {
     : isBiddingWar
       ? `<div class="inline-flex items-center gap-1.5 px-3 py-1 mb-2 font-mono-num text-[10px] font-extrabold uppercase tracking-widest bg-[#facc15]/20 text-[#facc15] border border-[#facc15]/70 animate-pulse">🔥 BIDDING WAR · ₹10 CR+</div>`
       : '';
+
+  const isTarget = Array.isArray(state.watchlistIds) && state.watchlistIds.includes(p.id);
+  const myTeamObj = state.teams.find((t) => t.id === state.myTeamId);
+  let targetBanner = '';
+  if (isTarget && myTeamObj) {
+    const safeInfo = getMaxSafeBid(myTeamObj, p);
+    const overSafe = !safeInfo.allowed || state.currentBid > safeInfo.maxBid;
+    targetBanner = overSafe
+      ? `<div class="inline-flex items-center gap-1.5 px-3 py-1 mb-2 ml-1 font-mono-num text-[10px] font-extrabold uppercase tracking-widest bg-rose-950/70 text-rose-300 border border-rose-500/60">⭐ YOUR TARGET · ${safeInfo.maxBid > 0 ? `MAX SAFE ${formatPrice(safeInfo.maxBid)} EXCEEDED` : escapeHtml(safeInfo.reason || 'CANNOT BID')}</div>`
+      : `<div class="inline-flex items-center gap-1.5 px-3 py-1 mb-2 ml-1 font-mono-num text-[10px] font-extrabold uppercase tracking-widest bg-[#221b04] text-[#facc15] border border-[#facc15]/70">⭐ YOUR TARGET · MAX SAFE BID ${formatPrice(safeInfo.maxBid)}</div>`;
+  }
 
   const leaderBlock = leader
     ? `<span class="inline-block px-3.5 py-1 font-display text-xl tracking-wider uppercase" style="background:${leader.color};color:${leader.text}">${leader.id} LEADING</span>`
@@ -521,7 +542,7 @@ function renderPlayerStage() {
     </div>
 
     <div class="relative z-10 text-center space-y-1.5 pt-2">
-      ${warBanner}
+      <div class="flex flex-wrap items-center justify-center gap-1">${warBanner}${targetBanner}</div>
       <div class="font-mono-num text-[11px] uppercase tracking-[0.16em] text-neutral-400 font-semibold">
         ${p.role} · ${p.country}${p.overseas ? ' [OS]' : ''} · ${p.capped ? 'CAPPED' : 'UNCAPPED'}${rtmTag}
       </div>
@@ -746,6 +767,8 @@ function renderRetainedTab() {
 }
 
 function renderPoolTable() {
+  const watchSet = new Set(state.watchlistIds || []);
+  const watchedInPoolCount = state.pool.filter((p) => watchSet.has(p.id)).length;
   const pillsEl = document.getElementById('poolSetPills');
   if (pillsEl) {
     const counts = {};
@@ -753,20 +776,27 @@ function renderPoolTable() {
       const sid = p.auctionSet || getAuctionSetId(p);
       counts[sid] = (counts[sid] || 0) + 1;
     }
-    const pillItems = [{ id: 'ALL', short: 'ALL SETS', count: state.pool.length }, ...AUCTION_SETS.map((s) => ({
-      id: s.id,
-      short: s.short.toUpperCase(),
-      count: counts[s.id] || 0
-    }))];
+    const pillItems = [
+      { id: 'ALL', short: 'ALL SETS', count: state.pool.length },
+      { id: 'WATCHLIST', short: '⭐ WATCHLIST', count: watchedInPoolCount },
+      ...AUCTION_SETS.map((s) => ({
+        id: s.id,
+        short: s.short.toUpperCase(),
+        count: counts[s.id] || 0
+      }))
+    ];
     pillsEl.innerHTML = pillItems.map((item) => {
       const active = state.poolFilterSet === item.id;
+      const isWatchPill = item.id === 'WATCHLIST';
       return `
         <button
           data-pool-set="${item.id}"
           class="px-2.5 py-1 font-mono-num text-[10px] font-bold border transition ${
             active
               ? 'border-[#facc15] bg-[#facc15] text-[#07090f]'
-              : 'border-[#253047] bg-[#07090f] text-neutral-400 hover:text-white'
+              : isWatchPill && item.count > 0
+                ? 'border-[#facc15]/60 bg-[#1a1504] text-[#facc15] hover:bg-[#2a2107]'
+                : 'border-[#253047] bg-[#07090f] text-neutral-400 hover:text-white'
           }"
         >
           ${item.short} (${item.count})
@@ -779,22 +809,35 @@ function renderPoolTable() {
   const q = state.poolFilterSearch.trim().toLowerCase();
   const filtered = state.pool.filter((p) => {
     const sid = p.auctionSet || getAuctionSetId(p);
-    if (state.poolFilterSet !== 'ALL' && sid !== state.poolFilterSet) return false;
+    if (state.poolFilterSet === 'WATCHLIST') {
+      if (!watchSet.has(p.id)) return false;
+    } else if (state.poolFilterSet !== 'ALL' && sid !== state.poolFilterSet) {
+      return false;
+    }
     if (state.poolFilterRole !== 'ALL' && p.role !== state.poolFilterRole) return false;
     if (q && !p.name.toLowerCase().includes(q) && !p.country.toLowerCase().includes(q)) return false;
     return true;
   });
 
   if (filtered.length === 0) {
-    tbody.innerHTML = `<tr><td colspan="6" class="py-6 text-center text-neutral-500">NO PLAYERS MATCH FILTER</td></tr>`;
+    tbody.innerHTML = `<tr><td colspan="7" class="py-6 text-center text-neutral-500">${state.poolFilterSet === 'WATCHLIST' ? 'NO TARGETS STARRED YET — TAP ☆ ON ANY PLAYER' : 'NO PLAYERS MATCH FILTER'}</td></tr>`;
     return;
   }
 
   tbody.innerHTML = filtered.map((p) => {
     const meta = getAuctionSetMeta(p.auctionSet || getAuctionSetId(p));
     const isMarquee = meta.id === 'MARQUEE';
+    const isStarred = watchSet.has(p.id);
     return `
-      <tr class="hover:bg-[#101522]">
+      <tr class="hover:bg-[#101522] ${isStarred ? 'bg-[#1a1505]/60' : ''}">
+        <td class="py-2 pr-2 text-center">
+          <button
+            type="button"
+            data-toggle-watch="${p.id}"
+            title="${isStarred ? 'Remove from Private Watchlist' : 'Add to Private Watchlist'}"
+            class="text-base leading-none transition active:scale-90 ${isStarred ? 'text-[#facc15]' : 'text-neutral-600 hover:text-[#facc15]'}"
+          >${isStarred ? '★' : '☆'}</button>
+        </td>
         <td class="py-2 pr-3 font-sans font-semibold text-white">${escapeHtml(p.name)}</td>
         <td class="py-2 px-2">
           <span class="px-1.5 py-0.5 text-[10px] font-bold ${
@@ -955,6 +998,8 @@ function renderRatingsTab() {
     </div>
   `).join('');
 
+  renderSeasonSimulator();
+  renderTradeWindow();
   renderBestPlayingXI(ranked);
   renderHeadToHead(ranked);
 }
@@ -1341,4 +1386,376 @@ export function spawnFloatingReaction({ teamId, emoji }) {
   setTimeout(() => {
     if (el.parentNode === overlay) overlay.removeChild(el);
   }, 1900);
+}
+
+
+// =========================================================
+// Feature Renderers: Watchlist On-Deck, Live Commentary,
+// IPL 2026 Season Simulator, and Post-Auction Trade Window
+// =========================================================
+
+function renderWatchlistOnDeckBanner() {
+  const banner = document.getElementById('watchlistOnDeckBanner');
+  if (!banner) return;
+  const watchSet = new Set(state.watchlistIds || []);
+  if (watchSet.size === 0 || (state.phase !== 'live' && state.phase !== 'between')) {
+    banner.classList.add('hidden');
+    return;
+  }
+  const upcoming = (state.pool || []).slice(0, 3);
+  const idx = upcoming.findIndex((p) => watchSet.has(p.id));
+  if (idx === -1) {
+    banner.classList.add('hidden');
+    return;
+  }
+  const target = upcoming[idx];
+  const myTeam = state.teams.find((t) => t.id === state.myTeamId);
+  const safeInfo = myTeam ? getMaxSafeBid(myTeam, target) : null;
+  const lotsAway = idx === 0 ? 'NEXT LOT' : `IN ${idx + 1} LOTS`;
+
+  banner.classList.remove('hidden');
+  banner.innerHTML = `
+    <div class="flex items-center gap-2 min-w-0">
+      <span class="px-1.5 py-0.5 bg-[#facc15] text-[#07090f] text-[9px] font-extrabold uppercase shrink-0">⭐ ON DECK (${lotsAway})</span>
+      <span class="font-sans font-bold text-white truncate">${escapeHtml(target.name)}</span>
+      <span class="text-neutral-400 shrink-0">${target.role} · BASE ${formatPrice(target.activeBasePrice)}</span>
+    </div>
+    ${safeInfo ? `<span class="${safeInfo.allowed ? 'text-[#22c55e]' : 'text-rose-400'} font-bold shrink-0">MAX SAFE: ${safeInfo.allowed ? formatPrice(safeInfo.maxBid) : escapeHtml(safeInfo.reason)}</span>` : ''}
+  `;
+}
+
+export function renderCommentaryStrip() {
+  const latestEl = document.getElementById('commentaryLatestText');
+  const histEl = document.getElementById('commentaryHistoryBox');
+  const toggleBtn = document.getElementById('toggleCommentaryBtn');
+  if (!latestEl) return;
+
+  const feed = state.commentaryFeed || [];
+  if (feed.length === 0) {
+    latestEl.textContent = 'Live auctioneer desk ready — commentary updates automatically on every bid & hammer!';
+  } else {
+    const top = feed[0];
+    const toneClass = top.tone === 'war'
+      ? 'text-orange-300 font-semibold'
+      : top.tone === 'sold' || top.tone === 'steal' || top.tone === 'trade'
+        ? 'text-[#86efac] font-semibold'
+        : top.tone === 'rtm'
+          ? 'text-purple-300 font-semibold'
+          : top.tone === 'hype'
+            ? 'text-[#fde047] font-semibold'
+            : 'text-neutral-200';
+    latestEl.className = `text-xs truncate ${toneClass}`;
+    latestEl.textContent = top.text;
+  }
+
+  if (toggleBtn) {
+    toggleBtn.textContent = state.commentaryExpanded ? 'HIDE ▴' : `FEED (${feed.length}) ▾`;
+  }
+  if (histEl) {
+    histEl.classList.toggle('hidden', !state.commentaryExpanded);
+    if (state.commentaryExpanded) {
+      if (feed.length === 0) {
+        histEl.innerHTML = `<div class="text-neutral-500 py-2 text-center">NO COMMENTARY CALLS YET</div>`;
+      } else {
+        histEl.innerHTML = feed.slice(0, 12).map((item) => `
+          <div class="flex items-start gap-2 leading-snug">
+            <span class="shrink-0 text-[9px] font-extrabold uppercase px-1.5 py-0.5 bg-[#131a2b] text-[#facc15] border border-[#253047]">${escapeHtml(item.tag)}</span>
+            <span class="text-neutral-300">${escapeHtml(item.text)}</span>
+          </div>
+        `).join('');
+      }
+    }
+  }
+}
+
+function renderSeasonSimulator() {
+  const body = document.getElementById('seasonSimBody');
+  const btn = document.getElementById('runSeasonSimBtn');
+  if (!body) return;
+
+  const sim = state.seasonSimulation;
+  if (btn) {
+    btn.textContent = sim ? 'RE-SIMULATE SEASON ↻' : 'SIMULATE IPL 2026 SEASON 🏆';
+  }
+
+  if (!sim) {
+    const totalPlayers = state.teams.reduce((s, t) => s + (t.squad?.length || 0), 0);
+    body.innerHTML = `
+      <div class="bg-[#07090f] border border-[#1d2536] p-6 text-center space-y-2">
+        <div class="font-mono-num text-xs font-bold text-white uppercase">
+          ${state.phase === 'finished' ? 'AUCTION COMPLETE — READY FOR IPL 2026!' : 'LIVE PREVIEW SIMULATION READY'}
+        </div>
+        <p class="text-xs text-neutral-400 max-w-lg mx-auto">
+          Run a full 70-match IPL 2026 league stage + Playoffs (Qualifier 1, Eliminator, Qualifier 2 &amp; Grand Final) powered by every franchise's Auto Best Playing XI ratings (${totalPlayers} players currently on rosters).
+        </p>
+      </div>
+    `;
+    return;
+  }
+
+  const playoffCard = (title, m, accent = '#facc15') => `
+    <div class="bg-[#07090f] border border-[#1d2536] p-3 space-y-1.5 font-mono-num" style="border-top: 2px solid ${accent}">
+      <div class="flex items-center justify-between text-[10px]">
+        <span class="font-extrabold uppercase tracking-wider" style="color:${accent}">${title}</span>
+        <span class="text-[#22c55e] font-bold">${escapeHtml(m.winner)} WINS</span>
+      </div>
+      <div class="flex items-center justify-between text-xs">
+        <span class="${m.winner === m.teamA ? 'text-white font-extrabold' : 'text-neutral-400'}">${escapeHtml(m.teamA)}</span>
+        <span class="text-neutral-200 font-bold">${escapeHtml(m.scoreA)}</span>
+      </div>
+      <div class="flex items-center justify-between text-xs">
+        <span class="${m.winner === m.teamB ? 'text-white font-extrabold' : 'text-neutral-400'}">${escapeHtml(m.teamB)}</span>
+        <span class="text-neutral-200 font-bold">${escapeHtml(m.scoreB)}</span>
+      </div>
+      <div class="text-[10px] text-neutral-400 pt-1 border-t border-[#161d2c]">${escapeHtml(m.margin)}</div>
+    </div>
+  `;
+
+  body.innerHTML = `
+    <!-- Champion & Season Awards Banner -->
+    <div class="bg-gradient-to-r from-[#1a1504] via-[#0c101a] to-[#071d12] border border-[#facc15]/60 p-4 flex flex-wrap items-center justify-between gap-4">
+      <div>
+        <div class="font-mono-num text-[10px] font-extrabold uppercase tracking-widest text-[#facc15]">🏆 IPL 2026 SIMULATED CHAMPION</div>
+        <div class="flex items-center gap-2.5 mt-1">
+          <span class="w-3.5 h-3.5 shrink-0" style="background:${sim.champion.color}"></span>
+          <h3 class="font-display text-3xl sm:text-4xl text-white uppercase">${escapeHtml(sim.champion.teamName)} (${escapeHtml(sim.champion.teamId)})</h3>
+        </div>
+        <div class="font-mono-num text-[11px] text-neutral-300 mt-1">
+          FINAL: ${escapeHtml(sim.playoffs.final.teamA)} (${escapeHtml(sim.playoffs.final.scoreA)}) vs ${escapeHtml(sim.playoffs.final.teamB)} (${escapeHtml(sim.playoffs.final.scoreB)}) · <span class="text-[#22c55e] font-bold">${escapeHtml(sim.playoffs.final.margin)}</span>
+        </div>
+      </div>
+      <div class="grid grid-cols-1 sm:grid-cols-3 gap-2 font-mono-num text-xs w-full sm:w-auto">
+        ${sim.mvp ? `
+          <div class="bg-[#07090f]/90 border border-[#facc15]/40 px-3 py-2">
+            <div class="text-[9px] text-[#facc15] font-extrabold uppercase">👑 TOURNAMENT MVP</div>
+            <div class="font-sans font-bold text-white truncate">${escapeHtml(sim.mvp.player.name)}</div>
+            <div class="text-[10px] text-neutral-400">${escapeHtml(sim.mvp.teamId)} · ${sim.mvp.runs}R · ${sim.mvp.wickets}W</div>
+          </div>
+        ` : ''}
+        ${sim.orangeCap ? `
+          <div class="bg-[#07090f]/90 border border-orange-500/40 px-3 py-2">
+            <div class="text-[9px] text-orange-400 font-extrabold uppercase">🧡 ORANGE CAP</div>
+            <div class="font-sans font-bold text-white truncate">${escapeHtml(sim.orangeCap.player.name)}</div>
+            <div class="text-[10px] text-neutral-400">${escapeHtml(sim.orangeCap.teamId)} · ${sim.orangeCap.runs} RUNS</div>
+          </div>
+        ` : ''}
+        ${sim.purpleCap ? `
+          <div class="bg-[#07090f]/90 border border-purple-500/40 px-3 py-2">
+            <div class="text-[9px] text-purple-400 font-extrabold uppercase">💜 PURPLE CAP</div>
+            <div class="font-sans font-bold text-white truncate">${escapeHtml(sim.purpleCap.player.name)}</div>
+            <div class="text-[10px] text-neutral-400">${escapeHtml(sim.purpleCap.teamId)} · ${sim.purpleCap.wickets} WKTS</div>
+          </div>
+        ` : ''}
+      </div>
+    </div>
+
+    <!-- Playoffs Bracket -->
+    <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
+      ${playoffCard('QUALIFIER 1 (#1 vs #2)', sim.playoffs.q1, '#38bdf8')}
+      ${playoffCard('ELIMINATOR (#3 vs #4)', sim.playoffs.elim, '#a855f7')}
+      ${playoffCard('QUALIFIER 2', sim.playoffs.q2, '#f97316')}
+      ${playoffCard('🏆 GRAND FINAL', sim.playoffs.final, '#facc15')}
+    </div>
+
+    <!-- 10-Team League Points Table -->
+    <div class="overflow-x-auto border border-[#1d2536] bg-[#07090f]">
+      <table class="w-full text-left text-xs font-mono-num">
+        <thead class="text-[10px] uppercase tracking-wider text-neutral-500 bg-[#0c101a] border-b border-[#2d3850]">
+          <tr>
+            <th class="py-2 px-3">#</th>
+            <th class="py-2 px-2">Franchise</th>
+            <th class="py-2 px-2 text-center">M</th>
+            <th class="py-2 px-2 text-center">W</th>
+            <th class="py-2 px-2 text-center">L</th>
+            <th class="py-2 px-2 text-right">NRR</th>
+            <th class="py-2 px-3 text-right">PTS</th>
+          </tr>
+        </thead>
+        <tbody class="divide-y divide-[#161d2c]">
+          ${sim.standings.map((r) => `
+            <tr class="${r.pos <= 4 ? 'bg-[#071d12]/40' : ''} hover:bg-[#101522]">
+              <td class="py-2 px-3 font-extrabold ${r.pos <= 4 ? 'text-[#22c55e]' : 'text-neutral-500'}">${r.pos}${r.pos <= 4 ? ' Q' : ''}</td>
+              <td class="py-2 px-2">
+                <span class="inline-flex items-center gap-1.5 font-bold text-white">
+                  <span class="w-2 h-2" style="background:${r.color}"></span>
+                  ${escapeHtml(r.teamId)}
+                </span>
+              </td>
+              <td class="py-2 px-2 text-center text-neutral-300">${r.played}</td>
+              <td class="py-2 px-2 text-center text-[#22c55e] font-bold">${r.won}</td>
+              <td class="py-2 px-2 text-center text-rose-400">${r.lost}</td>
+              <td class="py-2 px-2 text-right ${r.nrr >= 0 ? 'text-[#22c55e]' : 'text-rose-400'}">${r.nrr >= 0 ? '+' : ''}${r.nrr.toFixed(3)}</td>
+              <td class="py-2 px-3 text-right font-extrabold text-[#facc15]">${r.pts}</td>
+            </tr>
+          `).join('')}
+        </tbody>
+      </table>
+    </div>
+  `;
+}
+
+function renderTradeWindow() {
+  const body = document.getElementById('tradeWindowBody');
+  const badge = document.getElementById('tradeWindowStatusBadge');
+  if (!body) return;
+
+  const isOpen = state.phase === 'finished';
+  if (badge) {
+    badge.textContent = isOpen ? 'WINDOW OPEN · LIVE SWAPS' : 'OPENS AFTER AUCTION';
+    badge.className = isOpen
+      ? 'font-mono-num px-2.5 py-1 text-[10px] font-extrabold uppercase bg-[#071d12] text-[#22c55e] border border-[#22c55e]/60'
+      : 'font-mono-num px-2.5 py-1 text-[10px] font-bold uppercase bg-[#131a2b] text-neutral-400 border border-[#2d3850]';
+  }
+
+  if (!isOpen) {
+    body.innerHTML = `
+      <div class="bg-[#07090f] border border-[#1d2536] p-5 text-center font-mono-num">
+        <div class="text-xs font-bold text-neutral-300">POST-AUCTION TRADE WINDOW LOCKED DURING LIVE BIDDING</div>
+        <p class="text-[11px] text-neutral-500 mt-1">Once all auction lots finish, franchise owners can propose and accept live 1-for-1 player swaps right here (Max 8 Overseas rule automatically enforced).</p>
+      </div>
+    `;
+    return;
+  }
+
+  const myTeam = state.teams.find((t) => t.id === state.myTeamId);
+  const otherTeams = state.teams.filter((t) => t.id !== state.myTeamId);
+  const targetId = (state.tradeTargetTeamId && otherTeams.some((t) => t.id === state.tradeTargetTeamId))
+    ? state.tradeTargetTeamId
+    : (otherTeams[0]?.id || '');
+  state.tradeTargetTeamId = targetId;
+  const targetTeam = state.teams.find((t) => t.id === targetId);
+
+  const mySquad = myTeam?.squad || [];
+  const targetSquad = targetTeam?.squad || [];
+  const offerId = mySquad.some((s) => s.player.id === state.tradeOfferPlayerId)
+    ? state.tradeOfferPlayerId
+    : (mySquad[0]?.player?.id || '');
+  const reqId = targetSquad.some((s) => s.player.id === state.tradeRequestPlayerId)
+    ? state.tradeRequestPlayerId
+    : (targetSquad[0]?.player?.id || '');
+  state.tradeOfferPlayerId = offerId;
+  state.tradeRequestPlayerId = reqId;
+
+  const offerItem = mySquad.find((s) => s.player.id === offerId);
+  const reqItem = targetSquad.find((s) => s.player.id === reqId);
+  let osValid = true;
+  let osNote = '';
+  if (myTeam && targetTeam && offerItem && reqItem) {
+    const newMyOs = getOverseasCount(myTeam) - (offerItem.player.overseas ? 1 : 0) + (reqItem.player.overseas ? 1 : 0);
+    const newTargetOs = getOverseasCount(targetTeam) - (reqItem.player.overseas ? 1 : 0) + (offerItem.player.overseas ? 1 : 0);
+    osValid = newMyOs <= MAX_OVERSEAS && newTargetOs <= MAX_OVERSEAS;
+    osNote = `${myTeam.id} OS: ${newMyOs}/${MAX_OVERSEAS} · ${targetTeam.id} OS: ${newTargetOs}/${MAX_OVERSEAS}`;
+  }
+
+  const playerById = (id) => {
+    for (const t of state.teams) {
+      const found = t.squad.find((s) => s.player.id === id);
+      if (found) return found.player;
+    }
+    return state.masterPlayers.find((p) => p.id === id) || null;
+  };
+
+  const proposals = state.tradeProposals || [];
+  const incoming = proposals.filter((p) => p.toTeamId === state.myTeamId);
+  const outgoing = proposals.filter((p) => p.fromTeamId === state.myTeamId);
+  const history = state.tradeHistory || [];
+
+  body.innerHTML = `
+    <!-- Propose 1-for-1 Swap Form -->
+    <div class="bg-[#07090f] border border-[#1d2536] p-4 space-y-3 font-mono-num">
+      <div class="flex flex-wrap items-center justify-between gap-2">
+        <span class="text-[11px] font-extrabold uppercase tracking-wider text-[#facc15]">PROPOSE 1-FOR-1 PLAYER SWAP (${escapeHtml(state.myTeamId)})</span>
+        ${osNote ? `<span class="text-[10px] font-bold ${osValid ? 'text-[#22c55e]' : 'text-rose-400'}">${osValid ? '✓ ' : '✕ '}${escapeHtml(osNote)}</span>` : ''}
+      </div>
+      <div class="grid grid-cols-1 md:grid-cols-3 gap-2.5 text-xs">
+        <div>
+          <label class="block text-[10px] text-neutral-500 uppercase mb-1">1. Partner Franchise</label>
+          <select id="tradeTargetSelect" class="w-full bg-[#0c101a] border border-[#253047] px-2.5 py-2 text-white font-bold">
+            ${otherTeams.map((t) => `<option value="${t.id}" ${t.id === targetId ? 'selected' : ''}>${t.id} — ${escapeHtml(t.name)} (${t.squad.length})</option>`).join('')}
+          </select>
+        </div>
+        <div>
+          <label class="block text-[10px] text-neutral-500 uppercase mb-1">2. You Send (${escapeHtml(state.myTeamId)})</label>
+          <select id="tradeOfferSelect" class="w-full bg-[#0c101a] border border-[#253047] px-2.5 py-2 text-white">
+            ${mySquad.length === 0
+              ? '<option value="">No players in squad</option>'
+              : mySquad.map((s) => `<option value="${s.player.id}" ${s.player.id === offerId ? 'selected' : ''}>${escapeHtml(s.player.name)} (${s.player.role}${s.player.overseas ? ' OS' : ''})</option>`).join('')}
+          </select>
+        </div>
+        <div>
+          <label class="block text-[10px] text-neutral-500 uppercase mb-1">3. You Receive (${escapeHtml(targetId)})</label>
+          <select id="tradeRequestSelect" class="w-full bg-[#0c101a] border border-[#253047] px-2.5 py-2 text-white">
+            ${targetSquad.length === 0
+              ? '<option value="">No players in squad</option>'
+              : targetSquad.map((s) => `<option value="${s.player.id}" ${s.player.id === reqId ? 'selected' : ''}>${escapeHtml(s.player.name)} (${s.player.role}${s.player.overseas ? ' OS' : ''})</option>`).join('')}
+          </select>
+        </div>
+      </div>
+      <div class="flex justify-end">
+        <button
+          id="submitTradeBtn"
+          type="button"
+          ${(!offerId || !reqId || !osValid) ? 'disabled' : ''}
+          class="px-5 py-2.5 text-xs font-extrabold uppercase bg-[#22c55e] hover:bg-[#16a34a] disabled:opacity-40 disabled:cursor-not-allowed text-[#05140a] transition"
+        >
+          ${state.myClientId ? 'SEND TRADE OFFER 🔄' : 'EXECUTE LOCAL SWAP 🔄'}
+        </button>
+      </div>
+    </div>
+
+    ${incoming.length > 0 ? `
+      <div class="space-y-2">
+        <div class="font-mono-num text-[10px] font-extrabold uppercase tracking-widest text-[#22c55e]">INCOMING OFFERS FOR ${escapeHtml(state.myTeamId)} (${incoming.length})</div>
+        ${incoming.map((p) => {
+          const offerP = playerById(p.offerPlayerId);
+          const reqP = playerById(p.requestPlayerId);
+          return `
+            <div class="bg-[#071d12]/60 border border-[#22c55e]/50 p-3 flex flex-wrap items-center justify-between gap-3 text-xs font-mono-num">
+              <div>
+                <span class="font-extrabold text-[#facc15]">${escapeHtml(p.fromTeamId)}</span> offers
+                <strong class="text-white">${escapeHtml(offerP?.name || p.offerPlayerId)}</strong>
+                for your <strong class="text-white">${escapeHtml(reqP?.name || p.requestPlayerId)}</strong>
+              </div>
+              <div class="flex items-center gap-2">
+                <button type="button" data-trade-accept="${p.id}" class="px-3 py-1.5 text-[11px] font-extrabold uppercase bg-[#22c55e] hover:bg-[#16a34a] text-[#05140a]">ACCEPT</button>
+                <button type="button" data-trade-decline="${p.id}" class="px-3 py-1.5 text-[11px] font-bold uppercase bg-rose-950/70 hover:bg-rose-900 border border-rose-500/50 text-rose-200">DECLINE</button>
+              </div>
+            </div>
+          `;
+        }).join('')}
+      </div>
+    ` : ''}
+
+    ${outgoing.length > 0 ? `
+      <div class="space-y-2">
+        <div class="font-mono-num text-[10px] font-bold uppercase tracking-widest text-neutral-400">YOUR PENDING OFFERS (${outgoing.length})</div>
+        ${outgoing.map((p) => {
+          const offerP = playerById(p.offerPlayerId);
+          const reqP = playerById(p.requestPlayerId);
+          return `
+            <div class="bg-[#0c101a] border border-[#253047] p-3 flex flex-wrap items-center justify-between gap-3 text-xs font-mono-num">
+              <div class="text-neutral-300">
+                Waiting on <strong class="text-[#facc15]">${escapeHtml(p.toTeamId)}</strong>:
+                ${escapeHtml(offerP?.name || p.offerPlayerId)} ↔ ${escapeHtml(reqP?.name || p.requestPlayerId)}
+              </div>
+              <button type="button" data-trade-cancel="${p.id}" class="px-2.5 py-1 text-[10px] font-bold uppercase bg-[#101522] hover:bg-rose-950/60 border border-[#253047] text-neutral-300">CANCEL</button>
+            </div>
+          `;
+        }).join('')}
+      </div>
+    ` : ''}
+
+    ${history.length > 0 ? `
+      <div class="space-y-1.5">
+        <div class="font-mono-num text-[10px] font-bold uppercase tracking-widest text-neutral-400">COMPLETED TRADES (${history.length})</div>
+        <div class="divide-y divide-[#161d2c] border border-[#1d2536] bg-[#07090f] font-mono-num text-xs">
+          ${history.map((h) => `
+            <div class="px-3 py-2 flex flex-wrap items-center justify-between gap-2">
+              <span>🔄 <strong class="text-[#facc15]">${escapeHtml(h.fromTeamId)}</strong> sent <strong class="text-white">${escapeHtml(h.offerPlayerName)}</strong> ↔ <strong class="text-[#22c55e]">${escapeHtml(h.toTeamId)}</strong> sent <strong class="text-white">${escapeHtml(h.requestPlayerName)}</strong></span>
+            </div>
+          `).join('')}
+        </div>
+      </div>
+    ` : ''}
+  `;
 }

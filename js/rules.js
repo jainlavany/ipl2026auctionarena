@@ -107,6 +107,29 @@ export function validateBid(team, player, bidAmount) {
   }
   return { allowed: true, reason: '' };
 }
+/**
+ * Computes the maximum safe bid (in Lakhs) that `team` can place on `player`
+ * without violating the 18-player minimum squad ₹30L reserve guard.
+ */
+export function getMaxSafeBid(team, player) {
+  if (!team || !player) return { allowed: false, maxBid: 0, reserveNeeded: 0, reason: 'Invalid team' };
+  if (getEffectiveSquadSize(team) >= MAX_SQUAD_SIZE) {
+    return { allowed: false, maxBid: 0, reserveNeeded: 0, reason: 'Squad full (25/25)' };
+  }
+  if (player.overseas && getOverseasCount(team) >= MAX_OVERSEAS) {
+    return { allowed: false, maxBid: 0, reserveNeeded: 0, reason: 'Max 8 OS reached' };
+  }
+  const reserveNeeded = getMinReserveNeeded(getEffectiveSquadSize(team) + 1);
+  const maxBid = Math.max(0, (team.purse || 0) - reserveNeeded);
+  const base = player.activeBasePrice || player.officialBasePriceLakhs || MIN_BASE_PRICE_LAKHS;
+  return {
+    allowed: maxBid >= base,
+    maxBid,
+    reserveNeeded,
+    reason: maxBid < base ? `Need ${formatPrice(reserveNeeded)} reserve` : ''
+  };
+}
+
 
 
 // =========================================================

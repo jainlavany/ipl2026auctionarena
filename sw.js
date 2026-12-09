@@ -5,7 +5,7 @@
 // - Skips WebSocket / non-GET requests completely
 // =========================================================
 
-const CACHE_NAME = 'ipl26-auction-v1';
+const CACHE_NAME = 'ipl26-auction-v6';
 const SHELL_ASSETS = [
   '/',
   '/index.html',

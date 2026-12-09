@@ -47,7 +47,7 @@
         <button id="tabPool" class="tab-btn shrink-0 px-3 py-2.5 text-[11px] sm:text-xs font-mono-num font-semibold uppercase tracking-wider border-b-2 border-transparent text-neutral-400 hover:text-white" data-tab="pool">Pool (<span id="poolCount">0</span>)</button>
         <button id="tabSold" class="tab-btn shrink-0 px-3 py-2.5 text-[11px] sm:text-xs font-mono-num font-semibold uppercase tracking-wider border-b-2 border-transparent text-neutral-400 hover:text-white" data-tab="sold">Sold (<span id="soldCount">0</span>)</button>
         <button id="tabUnsold" class="tab-btn shrink-0 px-3 py-2.5 text-[11px] sm:text-xs font-mono-num font-semibold uppercase tracking-wider border-b-2 border-transparent text-neutral-400 hover:text-white" data-tab="unsold">Unsold (<span id="unsoldCount">0</span>)</button>
-        <button id="tabRatings" class="tab-btn shrink-0 px-3 py-2.5 text-[11px] sm:text-xs font-mono-num font-semibold uppercase tracking-wider border-b-2 border-transparent text-neutral-400 hover:text-white" data-tab="ratings">Ratings</button>
+        <button id="tabRatings" class="tab-btn shrink-0 px-3 py-2.5 text-[11px] sm:text-xs font-mono-num font-semibold uppercase tracking-wider border-b-2 border-transparent text-neutral-400 hover:text-white inline-flex items-center gap-1.5" data-tab="ratings"><span>Ratings</span><span id="tradePendingBadge" class="hidden min-w-[16px] h-[16px] px-1 inline-flex items-center justify-center rounded-full bg-[#22c55e] text-[#05140a] text-[9px] font-extrabold leading-none">0</span></button>
       </nav>
     </div>
   </header>
@@ -312,8 +312,25 @@
           </div>
         </div>
 
+        <!-- Private Watchlist On-Deck Alert Banner -->
+        <div id="watchlistOnDeckBanner" class="hidden bg-[#1b1605] border-b border-[#facc15]/50 px-4 py-2 flex flex-wrap items-center justify-between gap-2 font-mono-num text-[11px]"></div>
+
         <!-- Stadium Podium Active Player Stage -->
         <div id="playerStage" class="p-3.5 sm:p-6 relative overflow-hidden"></div>
+
+        <!-- Live IPL-Style Commentary Ticker -->
+        <div id="commentaryStrip" class="bg-[#090d16] border-t border-[#1d2536] px-3.5 sm:px-5 py-2">
+          <div class="flex items-center justify-between gap-2">
+            <div class="flex items-center gap-2 min-w-0">
+              <span class="shrink-0 font-mono-num text-[9px] font-extrabold uppercase tracking-widest px-1.5 py-0.5 bg-[#facc15]/15 text-[#facc15] border border-[#facc15]/40">🎙️ LIVE CALL</span>
+              <p id="commentaryLatestText" class="text-xs text-neutral-200 truncate">Welcome to IPL 2026 Auction Arena — waiting for the first lot...</p>
+            </div>
+            <button id="toggleCommentaryBtn" type="button" class="shrink-0 font-mono-num text-[10px] font-bold uppercase text-neutral-400 hover:text-[#facc15] transition">
+              FEED ▾
+            </button>
+          </div>
+          <div id="commentaryHistoryBox" class="hidden mt-2 pt-2 border-t border-[#161d2c] max-h-36 overflow-y-auto space-y-1.5 font-mono-num text-[11px]"></div>
+        </div>
 
         <!-- Quick Live Floor Reactions Strip -->
         <div id="floorReactionBar" class="px-3.5 sm:px-5 py-2 bg-[#0a0e17] border-t border-[#1d2536] flex items-center justify-between gap-2">
@@ -421,6 +438,7 @@
           <table class="w-full text-left text-xs font-mono-num">
             <thead class="text-[10px] uppercase tracking-wider text-neutral-500 border-b border-[#2d3850]">
               <tr>
+                <th class="py-2 pr-2 w-8 text-center" title="Private Target Watchlist">⭐</th>
                 <th class="py-2 pr-3">Player</th>
                 <th class="py-2 px-2">Set</th>
                 <th class="py-2 px-2">Role</th>
@@ -510,6 +528,34 @@
             <tbody id="ratingsTableBody" class="divide-y divide-[#161d2c]"></tbody>
           </table>
         </div>
+      </div>
+
+      <!-- IPL 2026 SEASON SIMULATOR (LEAGUE + PLAYOFFS) -->
+      <div id="seasonSimCard" class="term-panel border-t-2 border-t-[#facc15] p-5 space-y-4">
+        <div class="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-[#1d2536]">
+          <div>
+            <div class="font-mono-num text-[10px] uppercase tracking-widest font-bold text-[#facc15]">70 LEAGUE MATCHES · QUALIFIERS · ELIMINATOR · FINAL</div>
+            <h2 class="font-display text-2xl text-white uppercase mt-0.5">IPL 2026 Season Simulator 🏆</h2>
+          </div>
+          <button id="runSeasonSimBtn" type="button" class="stadium-bid-btn px-5 py-2.5 text-sm">
+            SIMULATE IPL 2026 SEASON →
+          </button>
+        </div>
+        <div id="seasonSimBody" class="space-y-4"></div>
+      </div>
+
+      <!-- POST-AUCTION TRADE WINDOW (FRANCHISE-TO-FRANCHISE SWAPS) -->
+      <div id="tradeWindowCard" class="term-panel border-t-2 border-t-[#22c55e] p-5 space-y-4">
+        <div class="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-[#1d2536]">
+          <div>
+            <div class="font-mono-num text-[10px] uppercase tracking-widest font-bold text-[#22c55e]">LIVE FRANCHISE-TO-FRANCHISE PLAYER SWAPS · MAX 8 OS VALIDATED</div>
+            <h2 class="font-display text-2xl text-white uppercase mt-0.5">Post-Auction Trade Window 🔄</h2>
+          </div>
+          <span id="tradeWindowStatusBadge" class="font-mono-num px-2.5 py-1 text-[10px] font-bold uppercase bg-[#131a2b] text-neutral-400 border border-[#2d3850]">
+            OPENS AFTER AUCTION
+          </span>
+        </div>
+        <div id="tradeWindowBody" class="space-y-4"></div>
       </div>
 
       <!-- AUTO BEST PLAYING XI + IMPACT SUB -->

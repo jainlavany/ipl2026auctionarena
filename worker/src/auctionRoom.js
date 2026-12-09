@@ -7,8 +7,10 @@
 // =========================================================
 
 import {
+  MAX_OVERSEAS,
   MAX_PRE_AUCTION_RETENTIONS,
   MIN_SQUAD_SIZE,
+  getOverseasCount,
   clampCustomPurseLakhs,
   computeMiniAuctionBasePrice,
   getAuctionSetId,
@@ -151,7 +153,9 @@ export class AuctionRoom {
       bidHistory: [],
       skippedTeamIds: [],
       rtmOffer: null,      // { playerId, winningTeamId, rtmTeamId, price }
-      lastOutcome: null
+      lastOutcome: null,
+      tradeProposals: [],  // { id, fromTeamId, toTeamId, offerPlayerId, requestPlayerId, ts }
+      tradeHistory: []     // { id, fromTeamId, toTeamId, offerPlayerId, offerPlayerName, requestPlayerId, requestPlayerName, ts }
     };
   }
 
@@ -217,7 +221,9 @@ export class AuctionRoom {
       bidHistory: this.state.bidHistory,
       skippedTeamIds: this.state.skippedTeamIds,
       rtmOfferCompact: this.state.rtmOffer,
-      lastOutcome: this.state.lastOutcome
+      lastOutcome: this.state.lastOutcome,
+      tradeProposals: this.state.tradeProposals || [],
+      tradeHistory: this.state.tradeHistory || []
     };
   }
 
@@ -387,6 +393,12 @@ export class AuctionRoom {
         return this.handleVoiceState(ws, meta, msg);
       case 'VOICE_SIGNAL':
         return this.handleVoiceSignal(ws, meta, msg);
+      case 'TRADE_PROPOSE':
+        return this.handleTradePropose(ws, meta, msg);
+      case 'TRADE_RESPOND':
+        return this.handleTradeRespond(ws, meta, msg);
+      case 'TRADE_CANCEL':
+        return this.handleTradeCancel(ws, meta, msg);
       case 'QUIT_ROOM':
         return this.handleQuitRoom(ws, meta);
       default:
@@ -903,6 +915,201 @@ export class AuctionRoom {
         break;
       }
     }
+  }
+
+  async handleTradePropose(ws, meta, { targetTeamId, offerPlayerId, requestPlayerId }) {
+    if (!this.state || this.state.phase !== 'finished') {
+      ws.send(JSON.stringify({ type: 'ERROR', message: 'Trade Window opens once the auction finishes.' }));
+      return;
+    }
+    if (!meta.teamId || !meta.clientId) {
+      ws.send(JSON.stringify({ type: 'ERROR', message: 'Only franchise owners can propose trades.' }));
+      return;
+    }
+    const fromId = meta.teamId;
+    const toId = typeof targetTeamId === 'string' ? targetTeamId.toUpperCase() : '';
+    if (!toId || toId === fromId) {
+      ws.send(JSON.stringify({ type: 'ERROR', message: 'Select another franchise to trade with.' }));
+      return;
+    }
+    const fromTeam = this.state.teams.find((t) => t.id === fromId);
+    const toTeam = this.state.teams.find((t) => t.id === toId);
+    if (!fromTeam || !toTeam) {
+      ws.send(JSON.stringify({ type: 'ERROR', message: 'Invalid franchise selected.' }));
+      return;
+    }
+    const offerItem = (fromTeam.squad || []).find((s) => s.playerId === offerPlayerId);
+    const requestItem = (toTeam.squad || []).find((s) => s.playerId === requestPlayerId);
+    if (!offerItem || !requestItem) {
+      ws.send(JSON.stringify({ type: 'ERROR', message: 'Selected players are no longer on those rosters.' }));
+      return;
+    }
+    const offerPlayer = this.catalog.playersById[offerPlayerId];
+    const requestPlayer = this.catalog.playersById[requestPlayerId];
+    if (!offerPlayer || !requestPlayer) {
+      ws.send(JSON.stringify({ type: 'ERROR', message: 'Player metadata unavailable.' }));
+      return;
+    }
+
+    // Validate Max 8 Overseas limit for BOTH teams after the swap
+    const fromOs = getOverseasCount(this.hydrateTeam(fromTeam));
+    const toOs = getOverseasCount(this.hydrateTeam(toTeam));
+    const newFromOs = fromOs - (offerPlayer.overseas ? 1 : 0) + (requestPlayer.overseas ? 1 : 0);
+    const newToOs = toOs - (requestPlayer.overseas ? 1 : 0) + (offerPlayer.overseas ? 1 : 0);
+    if (newFromOs > MAX_OVERSEAS) {
+      ws.send(JSON.stringify({ type: 'ERROR', message: `Trade blocked: ${fromId} would exceed max ${MAX_OVERSEAS} overseas players.` }));
+      return;
+    }
+    if (newToOs > MAX_OVERSEAS) {
+      ws.send(JSON.stringify({ type: 'ERROR', message: `Trade blocked: ${toId} would exceed max ${MAX_OVERSEAS} overseas players.` }));
+      return;
+    }
+
+    if (!Array.isArray(this.state.tradeProposals)) this.state.tradeProposals = [];
+    const duplicate = this.state.tradeProposals.some(
+      (p) => p.fromTeamId === fromId && p.toTeamId === toId && p.offerPlayerId === offerPlayerId && p.requestPlayerId === requestPlayerId
+    );
+    if (duplicate) {
+      ws.send(JSON.stringify({ type: 'ERROR', message: 'You already sent this exact trade offer.' }));
+      return;
+    }
+    const outgoingCount = this.state.tradeProposals.filter((p) => p.fromTeamId === fromId).length;
+    if (outgoingCount >= 5) {
+      ws.send(JSON.stringify({ type: 'ERROR', message: 'Max 5 active outgoing trade offers at a time.' }));
+      return;
+    }
+
+    const proposal = {
+      id: `tr_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+      fromTeamId: fromId,
+      toTeamId: toId,
+      offerPlayerId,
+      requestPlayerId,
+      ts: Date.now()
+    };
+    this.state.tradeProposals.unshift(proposal);
+    await this.saveState();
+    await this.ctx.storage.setAlarm(Date.now() + 30 * 60 * 1000);
+    this.broadcastState();
+  }
+
+  async handleTradeRespond(ws, meta, { tradeId, accept }) {
+    if (!this.state || this.state.phase !== 'finished') return;
+    if (!meta.teamId || !meta.clientId) {
+      ws.send(JSON.stringify({ type: 'ERROR', message: 'Only franchise owners can respond to trades.' }));
+      return;
+    }
+    if (!Array.isArray(this.state.tradeProposals)) this.state.tradeProposals = [];
+    const idx = this.state.tradeProposals.findIndex((p) => p.id === tradeId);
+    if (idx === -1) {
+      ws.send(JSON.stringify({ type: 'ERROR', message: 'Trade offer no longer exists.' }));
+      return;
+    }
+    const prop = this.state.tradeProposals[idx];
+    if (prop.toTeamId !== meta.teamId) {
+      ws.send(JSON.stringify({ type: 'ERROR', message: `Only ${prop.toTeamId} can respond to this offer.` }));
+      return;
+    }
+
+    if (!accept) {
+      this.state.tradeProposals.splice(idx, 1);
+      await this.saveState();
+      this.broadcastState();
+      return;
+    }
+
+    const fromTeam = this.state.teams.find((t) => t.id === prop.fromTeamId);
+    const toTeam = this.state.teams.find((t) => t.id === prop.toTeamId);
+    const offerIdx = fromTeam ? fromTeam.squad.findIndex((s) => s.playerId === prop.offerPlayerId) : -1;
+    const reqIdx = toTeam ? toTeam.squad.findIndex((s) => s.playerId === prop.requestPlayerId) : -1;
+    if (offerIdx === -1 || reqIdx === -1) {
+      this.state.tradeProposals.splice(idx, 1);
+      await this.saveState();
+      this.broadcastState();
+      ws.send(JSON.stringify({ type: 'ERROR', message: 'One of the players is no longer available.' }));
+      return;
+    }
+
+    const offerPlayer = this.catalog.playersById[prop.offerPlayerId];
+    const requestPlayer = this.catalog.playersById[prop.requestPlayerId];
+    const fromOs = getOverseasCount(this.hydrateTeam(fromTeam));
+    const toOs = getOverseasCount(this.hydrateTeam(toTeam));
+    const newFromOs = fromOs - (offerPlayer?.overseas ? 1 : 0) + (requestPlayer?.overseas ? 1 : 0);
+    const newToOs = toOs - (requestPlayer?.overseas ? 1 : 0) + (offerPlayer?.overseas ? 1 : 0);
+    if (newFromOs > MAX_OVERSEAS || newToOs > MAX_OVERSEAS) {
+      this.state.tradeProposals.splice(idx, 1);
+      await this.saveState();
+      this.broadcastState();
+      ws.send(JSON.stringify({ type: 'ERROR', message: `Swap rejected: would exceed max ${MAX_OVERSEAS} overseas limit.` }));
+      return;
+    }
+
+    // Execute atomic 1-for-1 swap
+    const [fromEntry] = fromTeam.squad.splice(offerIdx, 1);
+    const [toEntry] = toTeam.squad.splice(reqIdx, 1);
+    fromTeam.squad.push({ ...toEntry, acquisition: 'TRADED' });
+    toTeam.squad.push({ ...fromEntry, acquisition: 'TRADED' });
+
+    // Remove this proposal & any stale proposals referencing either swapped player
+    this.state.tradeProposals = this.state.tradeProposals.filter(
+      (p) =>
+        p.id !== prop.id &&
+        p.offerPlayerId !== prop.offerPlayerId &&
+        p.requestPlayerId !== prop.offerPlayerId &&
+        p.offerPlayerId !== prop.requestPlayerId &&
+        p.requestPlayerId !== prop.requestPlayerId
+    );
+
+    if (!Array.isArray(this.state.tradeHistory)) this.state.tradeHistory = [];
+    const completedTrade = {
+      id: prop.id,
+      fromTeamId: prop.fromTeamId,
+      toTeamId: prop.toTeamId,
+      offerPlayerId: prop.offerPlayerId,
+      offerPlayerName: offerPlayer?.name || prop.offerPlayerId,
+      requestPlayerId: prop.requestPlayerId,
+      requestPlayerName: requestPlayer?.name || prop.requestPlayerId,
+      ts: Date.now()
+    };
+    this.state.tradeHistory.unshift(completedTrade);
+    if (this.state.tradeHistory.length > 30) this.state.tradeHistory.length = 30;
+
+    // Announce trade to franchise owners in chat + broadcast TRADE_COMPLETED event
+    const sysMsg = {
+      id: `${Date.now()}-trade`,
+      teamId: 'TRADE',
+      teamColor: '#22c55e',
+      ownerName: 'WINDOW',
+      text: `🔄 ${completedTrade.fromTeamId} swapped ${completedTrade.offerPlayerName} ↔ ${completedTrade.toTeamId}'s ${completedTrade.requestPlayerName}!`,
+      ts: Date.now()
+    };
+    this.chatHistory.push(sysMsg);
+    if (this.chatHistory.length > 50) this.chatHistory.splice(0, this.chatHistory.length - 50);
+
+    await this.saveState();
+    await this.persistFinalResultsToSupabase();
+    await this.ctx.storage.setAlarm(Date.now() + 30 * 60 * 1000);
+    this.broadcastState();
+
+    const tradePayload = JSON.stringify({ type: 'TRADE_COMPLETED', trade: completedTrade });
+    const chatPayload = JSON.stringify({ type: 'CHAT_MESSAGE', message: sysMsg });
+    for (const sock of this.ctx.getWebSockets()) {
+      try { sock.send(tradePayload); } catch {}
+      if (sock.deserializeAttachment?.()?.teamId) {
+        try { sock.send(chatPayload); } catch {}
+      }
+    }
+  }
+
+  async handleTradeCancel(ws, meta, { tradeId }) {
+    if (!this.state || this.state.phase !== 'finished') return;
+    if (!meta.teamId || !meta.clientId) return;
+    if (!Array.isArray(this.state.tradeProposals)) return;
+    const idx = this.state.tradeProposals.findIndex((p) => p.id === tradeId && p.fromTeamId === meta.teamId);
+    if (idx === -1) return;
+    this.state.tradeProposals.splice(idx, 1);
+    await this.saveState();
+    this.broadcastState();
   }
 
   async alarm() {

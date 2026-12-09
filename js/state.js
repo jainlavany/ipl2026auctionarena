@@ -3,6 +3,7 @@
 // =========================================================
 
 import {
+  MAX_OVERSEAS,
   MAX_PRE_AUCTION_RETENTIONS,
   computeMiniAuctionBasePrice,
   MIN_SQUAD_SIZE,
@@ -10,11 +11,19 @@ import {
   getAuctionSetId,
   getAuctionSetMeta,
   getEffectiveSquadSize,
+  getOverseasCount,
   sortPoolByAuctionSets,
   getNextBidAmount,
   getRemainingRtmCards,
   validateBid
 } from './rules.js';
+import {
+  buildBidCommentary,
+  buildNewLotCommentary,
+  buildOutcomeCommentary,
+  buildRtmOfferCommentary,
+  buildTradeCommentary
+} from './commentary.js';
 
 export const MODE_META = {
   fresh: {
@@ -126,12 +135,55 @@ export function createInitialState(franchisesData, playersData) {
     lastOutcome: null,
     chatMessages: [],
     chatOpen: false,
-    unreadChatCount: 0
+    unreadChatCount: 0,
+    watchlistIds: [],
+    commentaryFeed: [],
+    commentaryExpanded: false,
+    seasonSimulation: null,
+    tradeProposals: [],
+    tradeHistory: [],
+    tradeTargetTeamId: null,
+    tradeOfferPlayerId: null,
+    tradeRequestPlayerId: null
   };
+}
+
+export function loadPrivateWatchlist(roomCode) {
+  try {
+    const key = `ipl26_watchlist_${String(roomCode || state.roomCode || 'LOCAL').toUpperCase()}`;
+    const raw = localStorage.getItem(key);
+    const parsed = raw ? JSON.parse(raw) : [];
+    state.watchlistIds = Array.isArray(parsed) ? parsed.filter((x) => typeof x === 'string') : [];
+  } catch (_) {
+    state.watchlistIds = [];
+  }
+}
+
+export function toggleWatchlistPlayer(playerId) {
+  if (!playerId) return;
+  if (!Array.isArray(state.watchlistIds)) state.watchlistIds = [];
+  const exists = state.watchlistIds.includes(playerId);
+  state.watchlistIds = exists
+    ? state.watchlistIds.filter((id) => id !== playerId)
+    : [...state.watchlistIds, playerId];
+  try {
+    const key = `ipl26_watchlist_${String(state.roomCode || 'LOCAL').toUpperCase()}`;
+    localStorage.setItem(key, JSON.stringify(state.watchlistIds));
+  } catch (_) {}
+  onStateChange();
+}
+
+export function pushCommentary(entry) {
+  if (!entry || !entry.text) return;
+  if (!Array.isArray(state.commentaryFeed)) state.commentaryFeed = [];
+  if (state.commentaryFeed[0]?.text === entry.text) return;
+  state.commentaryFeed.unshift(entry);
+  if (state.commentaryFeed.length > 25) state.commentaryFeed.length = 25;
 }
 
 export function initState(franchisesData, playersData) {
   state = createInitialState(franchisesData, playersData);
+  loadPrivateWatchlist(state.roomCode);
   onStateChange();
 }
 
@@ -298,6 +350,8 @@ function loadNextPlayerAutomatically() {
   state.skippedTeamIds = [];
   state.secondsLeft = state.bidTimerSeconds;
 
+  const isTarget = Array.isArray(state.watchlistIds) && state.watchlistIds.includes(state.currentPlayer.id);
+  pushCommentary(buildNewLotCommentary(state.currentPlayer, isTarget));
   onPlaySound(520, 0.09, 'triangle');
   startCountdownTimer();
   onStateChange();
@@ -351,6 +405,7 @@ function resolveCurrentPlayerAutomatically() {
           price: state.currentBid
         };
         state.secondsLeft = 8;
+        pushCommentary(buildRtmOfferCommentary(state.rtmOffer));
         onPlaySound(600, 0.14, 'triangle');
         startCountdownTimer();
         onStateChange();
@@ -397,6 +452,7 @@ function finalizePlayerSale(winnerTeamId, price, viaRtm) {
     onPlaySound(260, 0.15, 'sawtooth');
   }
 
+  pushCommentary(buildOutcomeCommentary(state.lastOutcome, player));
   state.phase = 'between';
   state.rtmOffer = null;
   state.currentPlayer = null;
@@ -441,6 +497,12 @@ export function placeBid(teamId) {
   state.highestBidderId = teamId;
   state.bidHistory.unshift({ teamId, amount: nextAmount });
   state.secondsLeft = state.bidTimerSeconds;
+  pushCommentary(buildBidCommentary({
+    player: state.currentPlayer,
+    teamId,
+    amount: nextAmount,
+    bidHistory: state.bidHistory
+  }));
   onPlaySound(680, 0.07, 'sine');
   onStateChange();
 }
@@ -477,4 +539,95 @@ export function skipCurrentPlayer(teamId) {
   } else {
     onStateChange();
   }
+}
+
+
+// =========================================================
+// Local / Offline Post-Auction Trade Window Helpers
+// =========================================================
+export function proposeLocalTrade(targetTeamId, offerPlayerId, requestPlayerId) {
+  if (state.phase !== 'finished') {
+    onNotify('Trade Window opens once the auction finishes.', 'warn');
+    return;
+  }
+  const fromTeam = state.teams.find((t) => t.id === state.myTeamId);
+  const toTeam = state.teams.find((t) => t.id === targetTeamId);
+  if (!fromTeam || !toTeam || fromTeam.id === toTeam.id) {
+    onNotify('Select another franchise to trade with.', 'warn');
+    return;
+  }
+  const offerItem = fromTeam.squad.find((s) => s.player.id === offerPlayerId);
+  const reqItem = toTeam.squad.find((s) => s.player.id === requestPlayerId);
+  if (!offerItem || !reqItem) {
+    onNotify('Select valid players from both squads.', 'warn');
+    return;
+  }
+  const newFromOs = getOverseasCount(fromTeam) - (offerItem.player.overseas ? 1 : 0) + (reqItem.player.overseas ? 1 : 0);
+  const newToOs = getOverseasCount(toTeam) - (reqItem.player.overseas ? 1 : 0) + (offerItem.player.overseas ? 1 : 0);
+  if (newFromOs > MAX_OVERSEAS || newToOs > MAX_OVERSEAS) {
+    onNotify(`Swap blocked: exceeds max ${MAX_OVERSEAS} overseas limit.`, 'warn');
+    return;
+  }
+  const prop = {
+    id: `tr_${Date.now()}_local`,
+    fromTeamId: fromTeam.id,
+    toTeamId: toTeam.id,
+    offerPlayerId,
+    requestPlayerId,
+    ts: Date.now()
+  };
+  if (!Array.isArray(state.tradeProposals)) state.tradeProposals = [];
+  state.tradeProposals.unshift(prop);
+  // In local solo mode, execute immediately on user confirmation or let user click Accept
+  respondLocalTrade(prop.id, true);
+}
+
+export function respondLocalTrade(tradeId, accept) {
+  if (!Array.isArray(state.tradeProposals)) return;
+  const idx = state.tradeProposals.findIndex((p) => p.id === tradeId);
+  if (idx === -1) return;
+  const prop = state.tradeProposals[idx];
+  if (!accept) {
+    state.tradeProposals.splice(idx, 1);
+    onStateChange();
+    return;
+  }
+  const fromTeam = state.teams.find((t) => t.id === prop.fromTeamId);
+  const toTeam = state.teams.find((t) => t.id === prop.toTeamId);
+  const oi = fromTeam ? fromTeam.squad.findIndex((s) => s.player.id === prop.offerPlayerId) : -1;
+  const ri = toTeam ? toTeam.squad.findIndex((s) => s.player.id === prop.requestPlayerId) : -1;
+  if (oi === -1 || ri === -1) {
+    state.tradeProposals.splice(idx, 1);
+    onStateChange();
+    return;
+  }
+  const [fromEntry] = fromTeam.squad.splice(oi, 1);
+  const [toEntry] = toTeam.squad.splice(ri, 1);
+  fromTeam.squad.push({ ...toEntry, acquisition: 'TRADED' });
+  toTeam.squad.push({ ...fromEntry, acquisition: 'TRADED' });
+  state.tradeProposals.splice(idx, 1);
+
+  const completed = {
+    id: prop.id,
+    fromTeamId: prop.fromTeamId,
+    toTeamId: prop.toTeamId,
+    offerPlayerId: prop.offerPlayerId,
+    offerPlayerName: fromEntry.player.name,
+    requestPlayerId: prop.requestPlayerId,
+    requestPlayerName: toEntry.player.name,
+    ts: Date.now()
+  };
+  if (!Array.isArray(state.tradeHistory)) state.tradeHistory = [];
+  state.tradeHistory.unshift(completed);
+  state.seasonSimulation = null; // Reset simulation so user can re-run with updated squads
+  pushCommentary(buildTradeCommentary(completed));
+  onNotify(`Trade completed: ${completed.offerPlayerName} ↔ ${completed.requestPlayerName}!`, 'success');
+  onPlaySound(780, 0.14, 'triangle');
+  onStateChange();
+}
+
+export function cancelLocalTrade(tradeId) {
+  if (!Array.isArray(state.tradeProposals)) return;
+  state.tradeProposals = state.tradeProposals.filter((p) => p.id !== tradeId);
+  onStateChange();
 }

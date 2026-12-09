@@ -4,19 +4,33 @@ import { deleteCookie, getCookie, setCookie } from './cookies.js';
 // =========================================================
 
 import {
+  cancelLocalTrade,
   decideRtm,
   initState,
   launchLiveAuction,
+  loadPrivateWatchlist,
   placeBid,
+  proposeLocalTrade,
+  pushCommentary,
+  respondLocalTrade,
   skipCurrentPlayer,
   proceedFromLobby,
   registerCallbacks,
   state,
-  togglePreRetentionPick
+  togglePreRetentionPick,
+  toggleWatchlistPlayer
 } from './state.js';
 import { clampCustomPurseLakhs, MAX_CUSTOM_PURSE_CR, MIN_CUSTOM_PURSE_CR } from './rules.js';
+import { simulateIplSeason } from './rating.js';
+import {
+  buildBidCommentary,
+  buildNewLotCommentary,
+  buildOutcomeCommentary,
+  buildRtmOfferCommentary,
+  buildTradeCommentary
+} from './commentary.js';
 import { connectRoom, disconnectRoom, isConnected, sendAction } from './network.js';
-import { openSquadModal, render, renderChatWidget, renderVoiceControls, showChatPopup, showToast, spawnFloatingReaction } from './ui.js';
+import { openSquadModal, render, renderChatWidget, renderCommentaryStrip, renderVoiceControls, showChatPopup, showToast, spawnFloatingReaction } from './ui.js';
 import { cleanupVoice, getVoiceState, handleVoicePeersUpdate, handleVoiceSignal, initVoice, setVoiceIceServers, setVoiceTeamId, toggleMic, toggleSpeaker } from './voice.js';
 
 let soundEnabled = true;
@@ -31,6 +45,10 @@ const DEFAULT_WORKER_URL = 'wss://ipl-auction-2026-worker.lavany-jain25.workers.
 function applyServerState(serverState) {
   if (!serverState) return;
   const prevPhase = state.phase;
+  const prevPlayer = state.currentPlayer;
+  const prevPlayerId = prevPlayer?.id || null;
+  const prevRoomCode = state.roomCode;
+  const prevIncomingCount = (state.tradeProposals || []).filter((p) => p.toTeamId === state.myTeamId).length;
 
   if (serverState.compact) {
     const playersById = Object.fromEntries(loadedPlayers.map((p) => [p.id, p]));
@@ -82,6 +100,8 @@ function applyServerState(serverState) {
       ? { ...serverState.rtmOfferCompact, player: playersById[serverState.rtmOfferCompact.playerId] }
       : null;
     state.lastOutcome = serverState.lastOutcome || null;
+    state.tradeProposals = Array.isArray(serverState.tradeProposals) ? serverState.tradeProposals : [];
+    state.tradeHistory = Array.isArray(serverState.tradeHistory) ? serverState.tradeHistory : [];
   } else {
     const safe = { ...serverState };
     if (!safe.masterFranchises || safe.masterFranchises.length === 0) delete safe.masterFranchises;
@@ -95,10 +115,30 @@ function applyServerState(serverState) {
   if (state.phase === 'retention' && prevPhase !== 'retention' && state.myTeamId) {
     state.retentionSelectedTeamId = state.myTeamId;
   }
+  if (state.roomCode && state.roomCode !== prevRoomCode) {
+    loadPrivateWatchlist(state.roomCode);
+  }
+  if (state.phase === 'live' && state.currentPlayer && state.currentPlayer.id !== prevPlayerId) {
+    const isTarget = Array.isArray(state.watchlistIds) && state.watchlistIds.includes(state.currentPlayer.id);
+    pushCommentary(buildNewLotCommentary(state.currentPlayer, isTarget));
+    if (isTarget) {
+      showToast(`⭐ Watchlist Target LIVE: ${state.currentPlayer.name}!`, 'warn');
+      playTone(840, 0.12, 'triangle');
+    }
+  }
+  if (state.phase === 'rtm' && prevPhase !== 'rtm' && state.rtmOffer) {
+    pushCommentary(buildRtmOfferCommentary(state.rtmOffer));
+  }
   if (state.phase === 'between' && prevPhase !== 'between' && state.lastOutcome) {
+    pushCommentary(buildOutcomeCommentary(state.lastOutcome, prevPlayer));
     if (state.lastOutcome.type === 'SOLD' || state.lastOutcome.type === 'RTM') {
       playGavelSound();
     }
+  }
+  const newIncomingCount = (state.tradeProposals || []).filter((p) => p.toTeamId === state.myTeamId).length;
+  if (newIncomingCount > prevIncomingCount) {
+    showToast('🔄 New incoming trade offer in the Ratings → Trade Window!', 'success');
+    playTone(740, 0.1, 'sine');
   }
   render();
 }
@@ -192,6 +232,7 @@ function connectToLiveServer(roomCode, action = 'create') {
     },
     onBidTick: (tick) => {
       if (!tick) return;
+      const bidChanged = tick.highestBidderId && (tick.currentBid !== state.currentBid || tick.highestBidderId !== state.highestBidderId);
       state.currentBid = tick.currentBid;
       state.highestBidderId = tick.highestBidderId;
       state.bidHistory = tick.bidHistory || [];
@@ -200,6 +241,14 @@ function connectToLiveServer(roomCode, action = 'create') {
       if (tick.serverNowMs) serverClockOffsetMs = tick.serverNowMs - Date.now();
       if (tick.deadlineMs && tick.serverNowMs) {
         state.secondsLeft = Math.max(0, Math.ceil((tick.deadlineMs - tick.serverNowMs) / 1000));
+      }
+      if (bidChanged && state.currentPlayer) {
+        pushCommentary(buildBidCommentary({
+          player: state.currentPlayer,
+          teamId: tick.highestBidderId,
+          amount: tick.currentBid,
+          bidHistory: state.bidHistory
+        }));
       }
       render();
     },
@@ -224,6 +273,14 @@ function connectToLiveServer(roomCode, action = 'create') {
       renderChatWidget();
     },
     onFloorReaction: (ev) => spawnFloatingReaction(ev),
+    onTradeCompleted: (trade) => {
+      if (!trade) return;
+      state.seasonSimulation = null;
+      pushCommentary(buildTradeCommentary(trade));
+      showToast(`🔄 Trade done: ${trade.fromTeamId} (${trade.offerPlayerName}) ↔ ${trade.toTeamId} (${trade.requestPlayerName})`, 'success');
+      playTone(820, 0.14, 'triangle');
+      render();
+    },
     onVoiceConfig: (servers) => setVoiceIceServers(servers),
     onVoicePeers: (peers) => handleVoicePeersUpdate(peers),
     onVoiceSignal: (payload) => handleVoiceSignal(payload),
@@ -538,6 +595,98 @@ function attachListeners() {
     state.poolFilterSearch = e.target.value;
     render();
   });
+
+  // Private Target Watchlist Star Toggle (Pool Tab)
+  const poolTbody = document.getElementById('poolTableBody');
+  if (poolTbody) {
+    poolTbody.addEventListener('click', (e) => {
+      const btn = e.target.closest('[data-toggle-watch]');
+      if (!btn) return;
+      const pid = btn.dataset.toggleWatch;
+      const wasWatched = (state.watchlistIds || []).includes(pid);
+      toggleWatchlistPlayer(pid);
+      showToast(wasWatched ? 'Removed from private watchlist.' : '⭐ Added to your private watchlist!', 'info');
+    });
+  }
+
+  // Live Commentary Feed Expand/Collapse
+  const toggleCommBtn = document.getElementById('toggleCommentaryBtn');
+  if (toggleCommBtn) {
+    toggleCommBtn.addEventListener('click', () => {
+      state.commentaryExpanded = !state.commentaryExpanded;
+      renderCommentaryStrip();
+    });
+  }
+
+  // IPL 2026 Season Simulator Button
+  const runSimBtn = document.getElementById('runSeasonSimBtn');
+  if (runSimBtn) {
+    runSimBtn.addEventListener('click', () => {
+      const result = simulateIplSeason(state.teams);
+      if (!result) {
+        showToast('Need squads loaded before simulating IPL 2026.', 'warn');
+        return;
+      }
+      state.seasonSimulation = result;
+      playTone(880, 0.15, 'triangle');
+      showToast(`🏆 ${result.champion.teamId} wins the simulated IPL 2026 Final!`, 'success');
+      render();
+    });
+  }
+
+  // Post-Auction Trade Window Listeners (Delegated)
+  const tradeBody = document.getElementById('tradeWindowBody');
+  if (tradeBody) {
+    tradeBody.addEventListener('change', (e) => {
+      if (e.target.id === 'tradeTargetSelect') {
+        state.tradeTargetTeamId = e.target.value;
+        state.tradeRequestPlayerId = null;
+        render();
+      } else if (e.target.id === 'tradeOfferSelect') {
+        state.tradeOfferPlayerId = e.target.value;
+        render();
+      } else if (e.target.id === 'tradeRequestSelect') {
+        state.tradeRequestPlayerId = e.target.value;
+        render();
+      }
+    });
+
+    tradeBody.addEventListener('click', (e) => {
+      if (e.target.closest('#submitTradeBtn')) {
+        const targetId = state.tradeTargetTeamId;
+        const offerId = state.tradeOfferPlayerId;
+        const reqId = state.tradeRequestPlayerId;
+        if (!targetId || !offerId || !reqId) return;
+        if (isConnected()) {
+          sendAction({ type: 'TRADE_PROPOSE', targetTeamId: targetId, offerPlayerId: offerId, requestPlayerId: reqId });
+          showToast(`Trade offer sent to ${targetId}!`, 'info');
+        } else {
+          proposeLocalTrade(targetId, offerId, reqId);
+        }
+        return;
+      }
+      const accBtn = e.target.closest('[data-trade-accept]');
+      if (accBtn) {
+        const tradeId = accBtn.dataset.tradeAccept;
+        if (isConnected()) sendAction({ type: 'TRADE_RESPOND', tradeId, accept: true });
+        else respondLocalTrade(tradeId, true);
+        return;
+      }
+      const decBtn = e.target.closest('[data-trade-decline]');
+      if (decBtn) {
+        const tradeId = decBtn.dataset.tradeDecline;
+        if (isConnected()) sendAction({ type: 'TRADE_RESPOND', tradeId, accept: false });
+        else respondLocalTrade(tradeId, false);
+        return;
+      }
+      const canBtn = e.target.closest('[data-trade-cancel]');
+      if (canBtn) {
+        const tradeId = canBtn.dataset.tradeCancel;
+        if (isConnected()) sendAction({ type: 'TRADE_CANCEL', tradeId });
+        else cancelLocalTrade(tradeId);
+      }
+    });
+  }
 
   // Quick Floor Reactions Bar
   const reactionBar = document.getElementById('floorReactionBar');
