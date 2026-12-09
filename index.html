@@ -26,8 +26,8 @@
         <button id="soundToggleBtn" class="px-2 sm:px-2.5 py-1.5 text-[10px] sm:text-[11px] font-mono-num font-semibold uppercase bg-[#101522] hover:bg-[#182034] border border-[#253047] text-neutral-300 transition">
           Sound: ON
         </button>
-        <button id="resetBtn" class="px-2 sm:px-2.5 py-1.5 text-[10px] sm:text-[11px] font-mono-num font-semibold uppercase bg-rose-950/50 hover:bg-rose-900/60 border border-rose-500/40 text-rose-300 transition">
-          New
+        <button id="quitRoomBtn" class="hidden px-2.5 sm:px-3 py-1.5 text-[10px] sm:text-[11px] font-mono-num font-bold uppercase bg-rose-950/70 hover:bg-rose-600 border border-rose-500/60 text-rose-200 hover:text-white transition">
+          Quit
         </button>
       </div>
 
@@ -506,6 +506,32 @@
         <button id="closeModalBtn" class="w-8 h-8 bg-[#182034] hover:bg-[#253047] text-white text-sm font-mono-num font-bold">✕</button>
       </div>
       <div id="modalSquadList" class="p-4 overflow-y-auto divide-y divide-[#161d2c] text-xs font-mono-num"></div>
+    </div>
+  </div>
+
+  <!-- Permanent Quit Room Warning Modal -->
+  <div id="quitModal" class="fixed inset-0 z-50 hidden bg-black/80 backdrop-blur-sm flex items-center justify-center p-4">
+    <div class="term-panel border-t-2 border-t-rose-500 max-w-sm w-full shadow-2xl">
+      <div class="p-4 bg-[#101522] border-b border-[#1d2536] flex items-center justify-between">
+        <div>
+          <h3 class="font-display text-xl text-rose-400 uppercase">Quit Auction Room?</h3>
+          <p class="font-mono-num text-[10px] text-neutral-400 mt-0.5 uppercase tracking-wider">PERMANENT ACTION · NO REJOIN</p>
+        </div>
+        <button id="closeQuitModalBtn" class="w-8 h-8 bg-[#182034] hover:bg-[#253047] text-white text-sm font-mono-num font-bold">✕</button>
+      </div>
+      <div class="p-5 space-y-4 bg-[#0c101a]">
+        <div class="bg-rose-950/40 border border-rose-500/40 p-3 text-xs text-rose-200 leading-relaxed">
+          <strong class="text-rose-300">Warning:</strong> If you quit this room, you will <strong>NOT be able to join this room again</strong>. If all players leave, the room ends automatically.
+        </div>
+        <div class="grid grid-cols-2 gap-2.5">
+          <button id="cancelQuitBtn" type="button" class="py-2.5 text-xs font-mono-num font-bold uppercase bg-[#101522] hover:bg-[#182034] border border-[#253047] text-neutral-300 transition">
+            Stay in Room
+          </button>
+          <button id="confirmQuitBtn" type="button" class="py-2.5 text-xs font-mono-num font-extrabold uppercase bg-rose-600 hover:bg-rose-500 text-white transition">
+            Quit Forever
+          </button>
+        </div>
+      </div>
     </div>
   </div>
 

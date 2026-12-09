@@ -146,6 +146,9 @@ export function render(timerOnly = false) {
   roomBadge.textContent = `${state.roomCode} · ${MODE_META[state.mode].short.toUpperCase()}`;
   roomBadge.classList.toggle('hidden', isHome || isLobby);
 
+  const quitBtn = document.getElementById('quitRoomBtn');
+  if (quitBtn) quitBtn.classList.toggle('hidden', isHome);
+
   renderLiveTicker();
   renderChatWidget();
   syncRouteHash();

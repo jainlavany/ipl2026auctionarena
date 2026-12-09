@@ -101,6 +101,14 @@ function applyServerState(serverState) {
 
 function connectToLiveServer(roomCode, action = 'create') {
   if (window.__INLINE_DATA__) return;
+  const normalizedCode = String(roomCode || '').trim().toUpperCase();
+  if (action !== 'create' && getCookie(`ipl_quit_${normalizedCode}`) === '1') {
+    deleteCookie('ipl_last_room');
+    state.phase = 'home';
+    render();
+    showToast('You permanently quit this room and cannot join again.', 'warn');
+    return;
+  }
   connectRoom({
     workerBaseUrl: DEFAULT_WORKER_URL,
     roomCode,
@@ -111,6 +119,35 @@ function connectToLiveServer(roomCode, action = 'create') {
       state.phase = 'home';
       render();
       showToast(message, 'warn');
+    },
+    onQuitBlocked: (message) => {
+      disconnectRoom();
+      setCookie(`ipl_quit_${normalizedCode}`, '1', 12);
+      deleteCookie('ipl_last_room');
+      state.phase = 'home';
+      render();
+      showToast(message, 'warn');
+    },
+    onQuitConfirmed: (code) => {
+      const qCode = String(code || state.roomCode || '').toUpperCase();
+      if (qCode) setCookie(`ipl_quit_${qCode}`, '1', 12);
+      deleteCookie('ipl_last_room');
+      cleanupVoice(false);
+      setVoiceTeamId(null);
+      disconnectRoom();
+      stopLiveDisplayTicker();
+      initState(loadedFranchises, loadedPlayers);
+      document.getElementById('ownerNameInput').value = '';
+      showToast('You permanently left the room.', 'info');
+    },
+    onRoomEnded: (message) => {
+      deleteCookie('ipl_last_room');
+      cleanupVoice(false);
+      setVoiceTeamId(null);
+      disconnectRoom();
+      stopLiveDisplayTicker();
+      initState(loadedFranchises, loadedPlayers);
+      showToast(message || 'All players left — room has ended.', 'info');
     },
     onWelcome: (msg) => {
       state.roomCode = roomCode;
@@ -627,10 +664,62 @@ function attachListeners() {
     });
   }
 
+  // Permanent Quit Room Modal
+  const quitModal = document.getElementById('quitModal');
+  const quitRoomBtn = document.getElementById('quitRoomBtn');
+  const closeQuitModalBtn = document.getElementById('closeQuitModalBtn');
+  const cancelQuitBtn = document.getElementById('cancelQuitBtn');
+  const confirmQuitBtn = document.getElementById('confirmQuitBtn');
+
+  const closeQuitModal = () => quitModal?.classList.add('hidden');
+
+  if (quitRoomBtn && quitModal) {
+    quitRoomBtn.addEventListener('click', () => {
+      quitModal.classList.remove('hidden');
+    });
+  }
+  if (closeQuitModalBtn) closeQuitModalBtn.addEventListener('click', closeQuitModal);
+  if (cancelQuitBtn) cancelQuitBtn.addEventListener('click', closeQuitModal);
+  if (quitModal) {
+    quitModal.addEventListener('click', (e) => {
+      if (e.target.id === 'quitModal') closeQuitModal();
+    });
+  }
+  if (confirmQuitBtn) {
+    confirmQuitBtn.addEventListener('click', () => {
+      closeQuitModal();
+      const qCode = String(state.roomCode || '').toUpperCase();
+      if (qCode) setCookie(`ipl_quit_${qCode}`, '1', 12);
+      deleteCookie('ipl_last_room');
+      cleanupVoice(true);
+      setVoiceTeamId(null);
+      if (isConnected()) {
+        sendAction({ type: 'QUIT_ROOM' });
+        // Fallback local reset if socket closes before QUIT_CONFIRMED
+        setTimeout(() => {
+          if (state.phase !== 'home') {
+            disconnectRoom();
+            stopLiveDisplayTicker();
+            initState(loadedFranchises, loadedPlayers);
+            document.getElementById('ownerNameInput').value = '';
+          }
+        }, 600);
+      } else {
+        stopLiveDisplayTicker();
+        initState(loadedFranchises, loadedPlayers);
+        document.getElementById('ownerNameInput').value = '';
+        showToast('You permanently left the room.', 'info');
+      }
+    });
+  }
+
   document.addEventListener('keydown', (e) => {
     if (e.key === 'Escape') {
       if (supportModal && !supportModal.classList.contains('hidden')) {
         supportModal.classList.add('hidden');
+      }
+      if (quitModal && !quitModal.classList.contains('hidden')) {
+        quitModal.classList.add('hidden');
       }
       if (state.chatOpen) {
         state.chatOpen = false;
@@ -643,17 +732,6 @@ function attachListeners() {
   document.getElementById('soundToggleBtn').addEventListener('click', () => {
     soundEnabled = !soundEnabled;
     document.getElementById('soundToggleBtn').textContent = `Sound: ${soundEnabled ? 'ON' : 'OFF'}`;
-  });
-
-  document.getElementById('resetBtn').addEventListener('click', () => {
-    cleanupVoice(true);
-    setVoiceTeamId(null);
-    disconnectRoom();
-    deleteCookie('ipl_last_room');
-    stopLiveDisplayTicker();
-    initState(loadedFranchises, loadedPlayers);
-    document.getElementById('ownerNameInput').value = '';
-    showToast('Returned to a fresh room lobby.', 'info');
   });
 }
 

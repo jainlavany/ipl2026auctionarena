@@ -124,6 +124,8 @@ export class AuctionRoom {
       creatorClientId: null,
       acceleratedRoundStarted: false,
       claimedTeams: {},
+      quitClientIds: [],
+      quitTeamIds: [],
       preRetentionPicks: Object.fromEntries(catalog.franchises.map((f) => [f.id, []])),
       // Compact team state: squad stores { playerId, price, acquisition } only!
       teams: catalog.franchises.map((f) => ({
@@ -237,8 +239,16 @@ export class AuctionRoom {
       return new Response(null, { status: 101, webSocket: client });
     }
 
-    // Only accept a client-supplied clientId if it matches an existing UUID already claimed in this room
+    // Block anyone who permanently quit this room from rejoining
     const requestedClientId = url.searchParams.get('clientId') || '';
+    if (requestedClientId && (this.state.quitClientIds || []).includes(requestedClientId)) {
+      server.send(JSON.stringify({
+        type: 'QUIT_BLOCKED',
+        message: 'You permanently quit this room and cannot join again.'
+      }));
+      server.close(4003, 'Permanently quit room');
+      return new Response(null, { status: 101, webSocket: client });
+    }
     const isValidExistingClient =
       /^[0-9a-f-]{36}$/i.test(requestedClientId) &&
       (this.state.creatorClientId === requestedClientId ||
@@ -366,6 +376,8 @@ export class AuctionRoom {
         return this.handleVoiceState(ws, meta, msg);
       case 'VOICE_SIGNAL':
         return this.handleVoiceSignal(ws, meta, msg);
+      case 'QUIT_ROOM':
+        return this.handleQuitRoom(ws, meta);
       default:
         return;
     }
@@ -381,6 +393,102 @@ export class AuctionRoom {
         this.broadcastVoicePeers();
       }
     }
+    // If zero sockets remain connected in the room, schedule auto-end cleanup (2 min grace for quick refreshes)
+    const remainingSockets = this.ctx.getWebSockets().filter((s) => s !== ws);
+    if (remainingSockets.length === 0 && this.state && this.state.created) {
+      if (Object.keys(this.state.claimedTeams || {}).length === 0) {
+        await this.destroyRoomNow();
+      } else {
+        await this.ctx.storage.setAlarm(Date.now() + 2 * 60 * 1000);
+      }
+    }
+  }
+
+  async destroyRoomNow() {
+    for (const sock of this.ctx.getWebSockets()) {
+      try {
+        sock.send(JSON.stringify({ type: 'ROOM_ENDED', message: 'All players left — room has ended.' }));
+        sock.close(1000, 'Room ended');
+      } catch {}
+    }
+    await this.ctx.storage.deleteAll();
+    this.state = null;
+    this.chatHistory = [];
+    this.chatRateMap.clear();
+    this.voicePeers.clear();
+    this.voiceRateMap.clear();
+    this.rateMap.clear();
+  }
+
+  async handleQuitRoom(ws, meta) {
+    if (!this.state || !this.state.created) {
+      try { ws.close(1000, 'Left room'); } catch {}
+      return;
+    }
+    if (!Array.isArray(this.state.quitClientIds)) this.state.quitClientIds = [];
+    if (!Array.isArray(this.state.quitTeamIds)) this.state.quitTeamIds = [];
+
+    const quittingTeamId = meta.teamId || null;
+    const claim = quittingTeamId ? this.state.claimedTeams?.[quittingTeamId] : null;
+    const ownerName = claim?.ownerName || quittingTeamId || 'A player';
+
+    if (meta.clientId && !this.state.quitClientIds.includes(meta.clientId)) {
+      this.state.quitClientIds.push(meta.clientId);
+    }
+    if (quittingTeamId) {
+      if (!this.state.quitTeamIds.includes(quittingTeamId)) {
+        this.state.quitTeamIds.push(quittingTeamId);
+      }
+      if (this.state.claimedTeams?.[quittingTeamId]) {
+        delete this.state.claimedTeams[quittingTeamId];
+      }
+      if (this.voicePeers.has(quittingTeamId)) {
+        this.voicePeers.delete(quittingTeamId);
+      }
+    }
+
+    // If room creator quit during lobby, hand host role to the next remaining player
+    if (meta.clientId && this.state.creatorClientId === meta.clientId) {
+      const nextClaim = Object.values(this.state.claimedTeams || {})[0];
+      if (nextClaim?.clientId) {
+        this.state.creatorClientId = nextClaim.clientId;
+      }
+    }
+
+    try {
+      ws.send(JSON.stringify({ type: 'QUIT_CONFIRMED', roomCode: this.state.roomCode }));
+      ws.close(1000, 'Player quit permanently');
+    } catch {}
+
+    // If NO active players remain in the room, end and wipe the room immediately
+    const remainingClaimed = Object.keys(this.state.claimedTeams || {});
+    if (remainingClaimed.length === 0) {
+      await this.destroyRoomNow();
+      return;
+    }
+
+    // Notify remaining players in chat if auction has started
+    if (this.state.phase !== 'lobby' && quittingTeamId) {
+      const sysMsg = {
+        id: `${Date.now()}-quit`,
+        teamId: quittingTeamId,
+        teamColor: '#ef4444',
+        ownerName: 'ROOM',
+        text: `${quittingTeamId}${ownerName !== quittingTeamId ? ` (${ownerName})` : ''} permanently quit the room.`,
+        ts: Date.now()
+      };
+      this.chatHistory.push(sysMsg);
+      if (this.chatHistory.length > 50) this.chatHistory.splice(0, this.chatHistory.length - 50);
+      const chatPayload = JSON.stringify({ type: 'CHAT_MESSAGE', message: sysMsg });
+      for (const sock of this.ctx.getWebSockets()) {
+        if (!sock.deserializeAttachment?.()?.teamId) continue;
+        try { sock.send(chatPayload); } catch {}
+      }
+    }
+
+    await this.saveState();
+    this.broadcastVoicePeers();
+    this.broadcastState();
   }
 
   async handleClaimTeam(ws, meta, { teamId, ownerName, autoAssign }) {
@@ -398,11 +506,18 @@ export class AuctionRoom {
         return;
       }
     }
+    if (targetTeam && (this.state.quitTeamIds || []).includes(targetTeam)) {
+      if (autoAssign) targetTeam = null;
+      else {
+        ws.send(JSON.stringify({ type: 'ERROR', message: `${targetTeam} has permanently left this room.` }));
+        return;
+      }
+    }
     const existing = targetTeam ? this.state.claimedTeams[targetTeam] : null;
 
     if (!targetTeam || (existing && existing.clientId !== meta.clientId)) {
       if (autoAssign) {
-        targetTeam = allIds.find((id) => !this.state.claimedTeams[id]) || null;
+        targetTeam = allIds.find((id) => !this.state.claimedTeams[id] && !(this.state.quitTeamIds || []).includes(id)) || null;
         if (!targetTeam) {
           ws.send(JSON.stringify({ type: 'ERROR', message: 'All 10 franchises are already claimed.' }));
           return;
@@ -703,6 +818,10 @@ export class AuctionRoom {
 
   async alarm() {
     await this.ensureLoaded();
+    if (this.ctx.getWebSockets().length === 0) {
+      await this.destroyRoomNow();
+      return;
+    }
     if (this.state.phase === 'live') {
       await this.resolveLivePlayer();
     } else if (this.state.phase === 'rtm') {
@@ -710,14 +829,7 @@ export class AuctionRoom {
     } else if (this.state.phase === 'between') {
       await this.loadNextPlayer();
     } else if (this.state.phase === 'lobby' || this.state.phase === 'retention' || this.state.phase === 'finished') {
-      if (this.ctx.getWebSockets().length === 0) {
-        await this.ctx.storage.deleteAll();
-        this.state = null;
-        this.chatHistory = [];
-        this.chatRateMap.clear();
-        this.voicePeers.clear();
-        this.voiceRateMap.clear();
-      } else if (this.state.phase !== 'finished') {
+      if (this.state.phase !== 'finished') {
         await this.ctx.storage.setAlarm(Date.now() + 60 * 60 * 1000);
       }
     }
