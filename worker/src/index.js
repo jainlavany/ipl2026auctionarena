@@ -7,6 +7,7 @@ export { AuctionRoom } from './auctionRoom.js';
 const ALLOWED_ORIGINS = new Set([
   'https://ipl2026auctionarena.netlify.app',
   'https://ipl2026auctionarena.vercel.app',
+  'https://ipl2026auction-arena.vercel.app',
   'https://ipl-auction-2026.vercel.app',
   'http://localhost:8080',
   'http://127.0.0.1:8080',

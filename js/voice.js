@@ -1,16 +1,18 @@
 // =========================================================
 // Native WebRTC Mesh Voice Room (Optional Mic & Speaker)
 // - Uses existing Cloudflare Durable Object WebSocket for signaling
-// - Uses free public STUN servers (Cloudflare + Google)
-// - Perfect Negotiation (Polite Peer) for glare-free dynamic Mic ON/OFF
+// - Free Cloudflare + Google STUN servers (+ optional TURN from server)
+// - Explicit Perfect Negotiation rollback + ICE candidate queueing
+// - Mobile AudioContext unlock so iOS/Android never block remote audio
 // =========================================================
 
-const ICE_SERVERS = [
+const DEFAULT_ICE_SERVERS = [
   { urls: 'stun:stun.cloudflare.com:3478' },
   { urls: 'stun:stun.l.google.com:19302' },
   { urls: 'stun:stun1.l.google.com:19302' }
 ];
 
+let iceServers = DEFAULT_ICE_SERVERS;
 let myClientId = null;
 let sendSignalFn = null;
 let onToastFn = () => {};
@@ -19,15 +21,23 @@ let onVoiceUiChangeFn = () => {};
 let micOn = false;
 let speakerOn = false;
 let localStream = null;
-let latestPeers = []; // [{ clientId, teamId, ownerName, micOn, speakerOn }]
+let latestPeers = [];
+let voiceAudioCtx = null;
+let notifiedConnected = false;
 
-// peerClientId -> { pc, audioEl, makingOffer, ignoreOffer, polite }
+// peerClientId -> { pc, audioEl, sourceNode, makingOffer, ignoreOffer, polite, pendingCandidates }
 const peerMap = new Map();
 
 export function initVoice({ sendFn, toastFn, uiChangeFn }) {
   sendSignalFn = sendFn;
   onToastFn = toastFn || (() => {});
   onVoiceUiChangeFn = uiChangeFn || (() => {});
+}
+
+export function setVoiceIceServers(servers) {
+  if (Array.isArray(servers) && servers.length > 0) {
+    iceServers = servers;
+  }
 }
 
 export function setVoiceClientId(clientId) {
@@ -40,6 +50,18 @@ export function getVoiceState() {
     speakerOn,
     activePeers: latestPeers
   };
+}
+
+function unlockMobileAudio() {
+  try {
+    const AudioCtx = window.AudioContext || window.webkitAudioContext;
+    if (AudioCtx) {
+      if (!voiceAudioCtx) voiceAudioCtx = new AudioCtx();
+      if (voiceAudioCtx.state === 'suspended') {
+        voiceAudioCtx.resume().catch(() => {});
+      }
+    }
+  } catch (_) {}
 }
 
 function broadcastMyVoiceState() {
@@ -61,6 +83,9 @@ function closePeer(peerClientId) {
   const entry = peerMap.get(peerClientId);
   if (!entry) return;
   try { entry.pc.close(); } catch (_) {}
+  if (entry.sourceNode) {
+    try { entry.sourceNode.disconnect(); } catch (_) {}
+  }
   if (entry.audioEl && entry.audioEl.parentNode) {
     try { entry.audioEl.srcObject = null; } catch (_) {}
     entry.audioEl.parentNode.removeChild(entry.audioEl);
@@ -72,6 +97,7 @@ export function cleanupVoice(notifyServer = true) {
   const wasActive = micOn || speakerOn || peerMap.size > 0;
   micOn = false;
   speakerOn = false;
+  notifiedConnected = false;
   stopLocalMicStream();
   for (const pid of Array.from(peerMap.keys())) {
     closePeer(pid);
@@ -87,6 +113,7 @@ function applySpeakerMuteToAll() {
   for (const entry of peerMap.values()) {
     if (entry.audioEl) {
       entry.audioEl.muted = !speakerOn;
+      entry.audioEl.volume = speakerOn ? 1.0 : 0.0;
       if (speakerOn) {
         entry.audioEl.play().catch(() => {});
       }
@@ -99,13 +126,16 @@ function ensureAudioElement(peerClientId) {
   if (!container) {
     container = document.createElement('div');
     container.id = 'voiceAudioContainer';
-    container.className = 'hidden';
+    container.style.cssText = 'position:fixed;width:0;height:0;overflow:hidden;pointer-events:none;opacity:0;';
     document.body.appendChild(container);
   }
   const el = document.createElement('audio');
   el.autoplay = true;
   el.playsInline = true;
+  el.setAttribute('playsinline', '');
+  el.setAttribute('autoplay', '');
   el.muted = !speakerOn;
+  el.volume = speakerOn ? 1.0 : 0.0;
   el.dataset.peerId = peerClientId;
   container.appendChild(el);
   return el;
@@ -114,31 +144,51 @@ function ensureAudioElement(peerClientId) {
 function attachLocalTrackToPeer(pc) {
   const audioTrack = localStream?.getAudioTracks?.()[0] || null;
   const senders = pc.getSenders ? pc.getSenders() : [];
-  const audioSender = senders.find((s) => s.track?.kind === 'audio') || null;
+  const audioSender = senders.find((s) => s.track?.kind === 'audio' || s.track === null) || null;
 
   if (audioTrack) {
-    if (audioSender) {
-      audioSender.replaceTrack(audioTrack).catch(() => {});
+    if (audioSender && typeof audioSender.replaceTrack === 'function') {
+      audioSender.replaceTrack(audioTrack).catch(() => {
+        try { pc.addTrack(audioTrack, localStream); } catch (_) {}
+      });
     } else {
       pc.addTrack(audioTrack, localStream);
     }
-  } else if (audioSender) {
-    try { pc.removeTrack(audioSender); } catch (_) {}
+  } else if (audioSender && audioSender.track) {
+    try { audioSender.replaceTrack(null); } catch (_) {}
+  }
+}
+
+async function flushPendingCandidates(entry) {
+  if (!entry.pc.remoteDescription || !entry.pendingCandidates.length) return;
+  const list = entry.pendingCandidates.splice(0, entry.pendingCandidates.length);
+  for (const cand of list) {
+    try {
+      await entry.pc.addIceCandidate(cand);
+    } catch (_) {}
   }
 }
 
 function getOrCreatePeer(peerClientId) {
   if (peerMap.has(peerClientId)) return peerMap.get(peerClientId);
 
-  const pc = new RTCPeerConnection({ iceServers: ICE_SERVERS });
+  const pc = new RTCPeerConnection({ iceServers });
   const audioEl = ensureAudioElement(peerClientId);
   const polite = String(myClientId || '') > String(peerClientId || '');
-  const entry = { pc, audioEl, makingOffer: false, ignoreOffer: false, polite };
+  const entry = {
+    pc,
+    audioEl,
+    sourceNode: null,
+    makingOffer: false,
+    ignoreOffer: false,
+    polite,
+    pendingCandidates: [],
+    iceRestarted: false
+  };
   peerMap.set(peerClientId, entry);
 
-  // If listener-only (no mic track yet), add a recvonly transceiver so SDP negotiates receiving audio
   if (localStream && localStream.getAudioTracks().length > 0) {
-    attachLocalTrackToPeer(pc);
+    pc.addTrack(localStream.getAudioTracks()[0], localStream);
   } else if (typeof pc.addTransceiver === 'function') {
     try { pc.addTransceiver('audio', { direction: 'recvonly' }); } catch (_) {}
   }
@@ -147,7 +197,9 @@ function getOrCreatePeer(peerClientId) {
     const stream = event.streams?.[0] || new MediaStream([event.track]);
     entry.audioEl.srcObject = stream;
     entry.audioEl.muted = !speakerOn;
+    entry.audioEl.volume = speakerOn ? 1.0 : 0.0;
     if (speakerOn) {
+      unlockMobileAudio();
       entry.audioEl.play().catch(() => {});
     }
   };
@@ -165,7 +217,9 @@ function getOrCreatePeer(peerClientId) {
   pc.onnegotiationneeded = async () => {
     try {
       entry.makingOffer = true;
-      await pc.setLocalDescription();
+      const offer = await pc.createOffer();
+      if (pc.signalingState !== 'stable') return;
+      await pc.setLocalDescription(offer);
       if (sendSignalFn && pc.localDescription) {
         sendSignalFn({
           type: 'VOICE_SIGNAL',
@@ -180,8 +234,20 @@ function getOrCreatePeer(peerClientId) {
   };
 
   pc.oniceconnectionstatechange = () => {
-    if (pc.iceConnectionState === 'failed') {
-      try { pc.restartIce(); } catch (_) {}
+    const st = pc.iceConnectionState;
+    if ((st === 'connected' || st === 'completed') && !notifiedConnected) {
+      notifiedConnected = true;
+      if (speakerOn) {
+        entry.audioEl.play().catch(() => {});
+      }
+      onToastFn('Live voice audio connected!', 'success');
+    } else if (st === 'failed') {
+      if (!entry.iceRestarted) {
+        entry.iceRestarted = true;
+        try { pc.restartIce(); } catch (_) {}
+      } else {
+        onToastFn('Voice P2P blocked by mobile/Wi-Fi NAT. Free TURN relay needed for this network.', 'warn');
+      }
     }
   };
 
@@ -190,6 +256,7 @@ function getOrCreatePeer(peerClientId) {
 
 function syncConnectionsWithPeers() {
   if (!myClientId || (!micOn && !speakerOn)) {
+    notifiedConnected = false;
     for (const pid of Array.from(peerMap.keys())) {
       closePeer(pid);
     }
@@ -199,7 +266,6 @@ function syncConnectionsWithPeers() {
   const activeIds = new Set();
   for (const peer of latestPeers) {
     if (!peer || !peer.clientId || peer.clientId === myClientId) continue;
-    // Only connect if at least one side can talk and the other can listen
     const shouldConnect = (micOn && peer.speakerOn) || (speakerOn && peer.micOn);
     if (!shouldConnect) continue;
     activeIds.add(peer.clientId);
@@ -214,6 +280,7 @@ function syncConnectionsWithPeers() {
 }
 
 export async function toggleMic(isLiveConnected) {
+  unlockMobileAudio();
   if (!micOn) {
     if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
       onToastFn('Microphone is not supported on this browser/HTTP page.', 'warn');
@@ -264,6 +331,7 @@ export async function toggleMic(isLiveConnected) {
 }
 
 export function toggleSpeaker(isLiveConnected) {
+  unlockMobileAudio();
   speakerOn = !speakerOn;
   applySpeakerMuteToAll();
   if (isLiveConnected) {
@@ -300,9 +368,20 @@ export async function handleVoiceSignal({ fromClientId, signal }) {
       entry.ignoreOffer = !entry.polite && offerCollision;
       if (entry.ignoreOffer) return;
 
-      await pc.setRemoteDescription(desc);
+      if (offerCollision) {
+        await Promise.all([
+          pc.setLocalDescription({ type: 'rollback' }),
+          pc.setRemoteDescription(desc)
+        ]);
+      } else {
+        await pc.setRemoteDescription(desc);
+      }
+
+      await flushPendingCandidates(entry);
+
       if (desc.type === 'offer') {
-        await pc.setLocalDescription();
+        const answer = await pc.createAnswer();
+        await pc.setLocalDescription(answer);
         if (sendSignalFn && pc.localDescription) {
           sendSignalFn({
             type: 'VOICE_SIGNAL',
@@ -312,10 +391,12 @@ export async function handleVoiceSignal({ fromClientId, signal }) {
         }
       }
     } else if (signal.candidate) {
-      try {
-        await pc.addIceCandidate(signal.candidate);
-      } catch (_) {
-        if (!entry.ignoreOffer) throw _;
+      if (pc.remoteDescription && pc.remoteDescription.type) {
+        try {
+          await pc.addIceCandidate(signal.candidate);
+        } catch (_) {}
+      } else {
+        entry.pendingCandidates.push(signal.candidate);
       }
     }
   } catch (_) {}
