@@ -16,7 +16,7 @@ import {
 } from './state.js';
 import { clampCustomPurseLakhs, MAX_CUSTOM_PURSE_CR, MIN_CUSTOM_PURSE_CR } from './rules.js';
 import { connectRoom, disconnectRoom, isConnected, sendAction } from './network.js';
-import { openSquadModal, render, renderChatWidget, renderVoiceControls, showChatPopup, showToast } from './ui.js';
+import { openSquadModal, render, renderChatWidget, renderVoiceControls, showChatPopup, showToast, spawnFloatingReaction } from './ui.js';
 import { cleanupVoice, getVoiceState, handleVoicePeersUpdate, handleVoiceSignal, initVoice, setVoiceIceServers, setVoiceTeamId, toggleMic, toggleSpeaker } from './voice.js';
 
 let soundEnabled = true;
@@ -94,6 +94,11 @@ function applyServerState(serverState) {
   }
   if (state.phase === 'retention' && prevPhase !== 'retention' && state.myTeamId) {
     state.retentionSelectedTeamId = state.myTeamId;
+  }
+  if (state.phase === 'between' && prevPhase !== 'between' && state.lastOutcome) {
+    if (state.lastOutcome.type === 'SOLD' || state.lastOutcome.type === 'RTM') {
+      playGavelSound();
+    }
   }
   render();
 }
@@ -218,6 +223,7 @@ function connectToLiveServer(roomCode, action = 'create') {
       }
       renderChatWidget();
     },
+    onFloorReaction: (ev) => spawnFloatingReaction(ev),
     onVoiceConfig: (servers) => setVoiceIceServers(servers),
     onVoicePeers: (peers) => handleVoicePeersUpdate(peers),
     onVoiceSignal: (payload) => handleVoiceSignal(payload),
@@ -246,6 +252,14 @@ function startLiveDisplayTicker() {
       render(true);
     }
   }, 250);
+}
+
+function playGavelSound() {
+  if (!soundEnabled) return;
+  // Crisp double wooden gavel knock + celebratory sold chime
+  playTone(170, 0.07, 'triangle');
+  setTimeout(() => playTone(150, 0.08, 'triangle'), 140);
+  setTimeout(() => playTone(880, 0.18, 'sine'), 270);
 }
 
 function playTone(freq, duration = 0.09, type = 'sine') {
@@ -524,6 +538,26 @@ function attachListeners() {
     state.poolFilterSearch = e.target.value;
     render();
   });
+
+  // Quick Floor Reactions Bar
+  const reactionBar = document.getElementById('floorReactionBar');
+  if (reactionBar) {
+    let lastReactMs = 0;
+    reactionBar.addEventListener('click', (e) => {
+      const btn = e.target.closest('[data-floor-react]');
+      if (!btn || state.phase === 'home' || state.phase === 'lobby') return;
+      const now = Date.now();
+      if (now - lastReactMs < 600) return;
+      lastReactMs = now;
+      const emoji = btn.dataset.floorReact;
+      if (isConnected()) {
+        sendAction({ type: 'REACTION_SEND', emoji });
+      } else {
+        spawnFloatingReaction({ teamId: state.myTeamId || 'CSK', emoji });
+      }
+      playTone(620, 0.04, 'sine');
+    });
+  }
 
   // Playing XI & Head-to-Head Comparator Listeners
   const xiPills = document.getElementById('xiTeamPills');

@@ -59,6 +59,7 @@
   </div>
 
   <div id="toast" class="fixed top-16 right-4 z-50 hidden max-w-sm px-4 py-3 shadow-2xl border text-xs font-mono-num font-semibold"></div>
+  <div id="reactionOverlay" class="fixed inset-x-0 bottom-28 lg:bottom-16 z-40 pointer-events-none overflow-hidden h-64"></div>
 
   <main class="max-w-[1440px] w-full mx-auto px-2.5 sm:px-4 py-3 sm:py-5 flex-1">
     <!-- 0. HOME SCREEN (Stadium Terminal Entry) -->
@@ -313,6 +314,17 @@
 
         <!-- Stadium Podium Active Player Stage -->
         <div id="playerStage" class="p-3.5 sm:p-6 relative overflow-hidden"></div>
+
+        <!-- Quick Live Floor Reactions Strip -->
+        <div id="floorReactionBar" class="px-3.5 sm:px-5 py-2 bg-[#0a0e17] border-t border-[#1d2536] flex items-center justify-between gap-2">
+          <span class="font-mono-num text-[10px] uppercase tracking-widest text-neutral-500 font-bold">FLOOR REACTIONS</span>
+          <div class="flex items-center gap-1.5">
+            <button type="button" data-floor-react="🔥" class="px-2.5 py-1 text-sm bg-[#101522] hover:bg-[#182034] active:scale-90 border border-[#253047] hover:border-[#facc15] transition" title="Fire">🔥</button>
+            <button type="button" data-floor-react="💰" class="px-2.5 py-1 text-sm bg-[#101522] hover:bg-[#182034] active:scale-90 border border-[#253047] hover:border-[#facc15] transition" title="Big Money">💰</button>
+            <button type="button" data-floor-react="😱" class="px-2.5 py-1 text-sm bg-[#101522] hover:bg-[#182034] active:scale-90 border border-[#253047] hover:border-[#facc15] transition" title="Shocked">😱</button>
+            <button type="button" data-floor-react="🔨" class="px-2.5 py-1 text-sm bg-[#101522] hover:bg-[#182034] active:scale-90 border border-[#253047] hover:border-[#facc15] transition" title="Hammer">🔨</button>
+          </div>
+        </div>
 
         <!-- Order Execution Bar (Sticky thumb-bar on mobile, docked on desktop) -->
         <div class="mt-auto sticky bottom-0 lg:static z-20 bg-[#0c101a]/95 backdrop-blur border-t-2 lg:border-t border-[#253047] lg:border-[#1d2536] p-3 sm:p-5 pb-[max(12px,env(safe-area-inset-bottom))] space-y-2.5 sm:space-y-3 shadow-[0_-8px_24px_rgba(0,0,0,0.65)] lg:shadow-none">

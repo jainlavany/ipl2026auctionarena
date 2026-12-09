@@ -29,6 +29,7 @@ export class AuctionRoom {
     this.catalog = null; // In-memory only: { franchises, players, playersById }
     this.rateMap = new Map(); // clientId -> { count, resetAt }
     this.chatRateMap = new Map(); // clientId -> lastChatMs
+    this.reactionRateMap = new Map(); // clientId -> lastReactionMs
     this.chatHistory = []; // In-memory ring buffer (max 50 messages, zero DO storage cost)
     this.voicePeers = new Map(); // teamId -> { teamId, ownerName, micOn, speakerOn } (never exposes private clientId)
     this.voiceRateMap = new Map(); // Separate burst bucket for WebRTC ICE/SDP signaling
@@ -380,6 +381,8 @@ export class AuctionRoom {
         return this.handleDecideRtm(ws, meta, Boolean(msg.useRtm));
       case 'CHAT_SEND':
         return this.handleChatSend(ws, meta, msg);
+      case 'REACTION_SEND':
+        return this.handleReactionSend(ws, meta, msg);
       case 'VOICE_STATE':
         return this.handleVoiceState(ws, meta, msg);
       case 'VOICE_SIGNAL':
@@ -423,6 +426,7 @@ export class AuctionRoom {
     this.state = null;
     this.chatHistory = [];
     this.chatRateMap.clear();
+    this.reactionRateMap.clear();
     this.voicePeers.clear();
     this.voiceRateMap.clear();
     this.rateMap.clear();
@@ -720,6 +724,28 @@ export class AuctionRoom {
     if (this.state.phase !== 'rtm' || !this.state.rtmOffer) return;
     if (meta.teamId !== this.state.rtmOffer.rtmTeamId) return;
     await this.resolveRtm(useRtm);
+  }
+
+  async handleReactionSend(ws, meta, { emoji }) {
+    if (!this.state || this.state.phase === 'lobby') return;
+    if (!meta.teamId || !meta.clientId) return;
+    const ALLOWED_REACTIONS = ['🔥', '💰', '😱', '🔨'];
+    if (!ALLOWED_REACTIONS.includes(emoji)) return;
+
+    const now = Date.now();
+    const lastMs = this.reactionRateMap.get(meta.clientId) || 0;
+    if (now - lastMs < 600) return;
+    this.reactionRateMap.set(meta.clientId, now);
+
+    const payload = JSON.stringify({
+      type: 'FLOOR_REACTION',
+      teamId: meta.teamId,
+      emoji
+    });
+    for (const sock of this.ctx.getWebSockets()) {
+      if (!sock.deserializeAttachment?.()?.teamId) continue;
+      try { sock.send(payload); } catch {}
+    }
   }
 
   async handleChatSend(ws, meta, { text }) {

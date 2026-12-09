@@ -444,6 +444,7 @@ function renderRtmBanner() {
 function renderPlayerStage() {
   const stage = document.getElementById('playerStage');
 
+  stage.classList.remove('bidding-war-stage');
   if (state.phase === 'between' && state.lastOutcome) {
     const isUnsold = state.lastOutcome.type === 'UNSOLD';
     const tag = state.lastOutcome.type === 'RTM' ? 'RTM EXECUTED' : isUnsold ? 'UNSOLD LOT' : 'HAMMER · SOLD';
@@ -484,6 +485,16 @@ function renderPlayerStage() {
   const surname = escapeHtml((p.name || '').trim().split(/\s+/).pop().toUpperCase());
   const glowColor = leader ? leader.color : '#facc15';
 
+  const isBlockbusterWar = state.phase === 'live' && Boolean(leader) && state.currentBid >= 1500;
+  const isBiddingWar = state.phase === 'live' && Boolean(leader) && state.currentBid >= 1000;
+  stage.classList.toggle('bidding-war-stage', isBiddingWar);
+
+  const warBanner = isBlockbusterWar
+    ? `<div class="inline-flex items-center gap-1.5 px-3 py-1 mb-2 font-mono-num text-[10px] font-extrabold uppercase tracking-widest bg-orange-500/20 text-orange-300 border border-orange-400/70 animate-pulse">⚡ BLOCKBUSTER WAR · ₹15 CR+</div>`
+    : isBiddingWar
+      ? `<div class="inline-flex items-center gap-1.5 px-3 py-1 mb-2 font-mono-num text-[10px] font-extrabold uppercase tracking-widest bg-[#facc15]/20 text-[#facc15] border border-[#facc15]/70 animate-pulse">🔥 BIDDING WAR · ₹10 CR+</div>`
+      : '';
+
   const leaderBlock = leader
     ? `<span class="inline-block px-3.5 py-1 font-display text-xl tracking-wider uppercase" style="background:${leader.color};color:${leader.text}">${leader.id} LEADING</span>`
     : `<span class="inline-block px-3 py-1 font-mono-num text-[11px] font-bold uppercase tracking-widest bg-[#101522] text-neutral-400 border border-[#253047]">OPENING BID</span>`;
@@ -510,6 +521,7 @@ function renderPlayerStage() {
     </div>
 
     <div class="relative z-10 text-center space-y-1.5 pt-2">
+      ${warBanner}
       <div class="font-mono-num text-[11px] uppercase tracking-[0.16em] text-neutral-400 font-semibold">
         ${p.role} · ${p.country}${p.overseas ? ' [OS]' : ''} · ${p.capped ? 'CAPPED' : 'UNCAPPED'}${rtmTag}
       </div>
@@ -1312,4 +1324,21 @@ export function renderVoiceControls({ micOn = false, speakerOn = false, activePe
       peerBadge.classList.toggle('hidden', talkingCount <= 0);
     }
   }
+}
+
+export function spawnFloatingReaction({ teamId, emoji }) {
+  const overlay = document.getElementById('reactionOverlay');
+  if (!overlay || !emoji) return;
+  while (overlay.children.length >= 12) {
+    overlay.removeChild(overlay.firstElementChild);
+  }
+  const el = document.createElement('div');
+  const leftPct = 14 + Math.floor(Math.random() * 72);
+  el.className = 'floating-reaction-item absolute bottom-0 flex items-center gap-1 px-2.5 py-1 bg-[#0c101a]/90 border border-[#facc15]/60 shadow-xl';
+  el.style.left = `${leftPct}%`;
+  el.innerHTML = `<span class="text-lg leading-none">${escapeHtml(emoji)}</span>${teamId ? `<span class="font-mono-num text-[10px] font-extrabold text-[#facc15]">${escapeHtml(teamId)}</span>` : ''}`;
+  overlay.appendChild(el);
+  setTimeout(() => {
+    if (el.parentNode === overlay) overlay.removeChild(el);
+  }, 1900);
 }
