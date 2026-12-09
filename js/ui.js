@@ -207,19 +207,44 @@ export function render(timerOnly = false) {
 
   renderAuctionStatus();
   updateTimerUI();
-  renderRtmBanner();
-  renderWatchlistOnDeckBanner();
-  renderPlayerStage();
-  renderCommentaryStrip();
-  renderBidButtons();
-  renderBidLog();
-  renderFranchises();
-  renderMySquadTab();
-  renderRetainedTab();
-  renderPoolTable();
-  renderSoldTable();
-  renderUnsoldTable();
-  renderRatingsTab();
+  if (state.activeTab === 'floor') {
+    renderRtmBanner();
+    renderWatchlistOnDeckBanner();
+    renderPlayerStage();
+    renderCommentaryStrip();
+    renderBidButtons();
+    renderBidLog();
+    renderFranchises();
+    renderMySquadTab();
+  } else if (state.activeTab === 'retained') {
+    renderRetainedTab();
+  } else if (state.activeTab === 'pool') {
+    renderPoolTable();
+  } else if (state.activeTab === 'sold') {
+    renderSoldTable();
+  } else if (state.activeTab === 'unsold') {
+    renderUnsoldTable();
+  } else if (state.activeTab === 'ratings') {
+    renderRatingsTab();
+  }
+}
+
+// Ultra-fast hot-path updater for BID_TICK: avoids re-rendering hidden tabs (530-row Pool, Ratings, etc.)
+export function renderBidTick() {
+  if (state.phase !== 'live') {
+    render();
+    return;
+  }
+  const leaderTeam = state.teams.find((t) => t.id === state.highestBidderId);
+  document.body.style.setProperty('--team-glow', leaderTeam ? leaderTeam.color : '#facc15');
+  updateTimerUI();
+  if (state.activeTab === 'floor') {
+    renderPlayerStage();
+    renderCommentaryStrip();
+    renderBidButtons();
+    renderBidLog();
+    renderFranchises();
+  }
 }
 
 function hideAuctionTabs() {

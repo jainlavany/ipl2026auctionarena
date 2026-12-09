@@ -31,7 +31,7 @@ import {
   buildTradeCommentary
 } from './commentary.js';
 import { connectRoom, disconnectRoom, isConnected, sendAction } from './network.js';
-import { openSquadModal, render, renderChatWidget, renderCommentaryStrip, renderVoiceControls, showChatPopup, showToast, spawnFloatingReaction } from './ui.js';
+import { openSquadModal, render, renderBidTick, renderChatWidget, renderCommentaryStrip, renderVoiceControls, showChatPopup, showToast, spawnFloatingReaction } from './ui.js';
 import { cleanupVoice, getVoiceState, handleVoicePeersUpdate, handleVoiceSignal, initVoice, setVoiceIceServers, setVoiceTeamId, toggleMic, toggleSpeaker } from './voice.js';
 import {
   announceBid,
@@ -52,6 +52,7 @@ let loadedFranchises = [];
 let loadedPlayers = [];
 let liveDisplayTimer = null;
 let serverClockOffsetMs = 0;
+let pendingBidResetTimer = null;
 const DEFAULT_WORKER_URL = 'wss://ipl-auction-2026-worker.lavany-jain25.workers.dev';
 
 
@@ -256,6 +257,10 @@ function connectToLiveServer(roomCode, action = 'create') {
     },
     onBidTick: (tick) => {
       if (!tick) return;
+      if (pendingBidResetTimer) {
+        clearTimeout(pendingBidResetTimer);
+        pendingBidResetTimer = null;
+      }
       const bidChanged = tick.highestBidderId && (tick.currentBid !== state.currentBid || tick.highestBidderId !== state.highestBidderId);
       state.currentBid = tick.currentBid;
       state.highestBidderId = tick.highestBidderId;
@@ -267,14 +272,17 @@ function connectToLiveServer(roomCode, action = 'create') {
         state.secondsLeft = Math.max(0, Math.ceil((tick.deadlineMs - tick.serverNowMs) / 1000));
       }
       if (bidChanged && state.currentPlayer) {
-        pushCommentary(buildBidCommentary({
+        const bidMeta = {
           player: state.currentPlayer,
           teamId: tick.highestBidderId,
           amount: tick.currentBid,
           bidHistory: state.bidHistory
-        }));
+        };
+        pushCommentary(buildBidCommentary(bidMeta));
+        announceBid(bidMeta);
+        playTone(680, 0.05, 'sine');
       }
-      render();
+      renderBidTick();
     },
     onState: (serverState) => {
       applyServerState(serverState);
@@ -309,7 +317,14 @@ function connectToLiveServer(roomCode, action = 'create') {
     onVoiceConfig: (servers) => setVoiceIceServers(servers),
     onVoicePeers: (peers) => handleVoicePeersUpdate(peers),
     onVoiceSignal: (payload) => handleVoiceSignal(payload),
-    onError: (message) => showToast(message, 'warn'),
+    onError: (message) => {
+      if (pendingBidResetTimer) {
+        clearTimeout(pendingBidResetTimer);
+        pendingBidResetTimer = null;
+        renderBidTick();
+      }
+      showToast(message, 'warn');
+    },
     onClose: () => {
       stopLiveDisplayTicker();
       cleanupVoice(false);
@@ -768,10 +783,25 @@ function attachListeners() {
     });
   }
 
-  // Bidding & Squad Inspection
+  // Bidding & Squad Inspection (instant 0ms tap feedback + double-tap guard)
   document.getElementById('bidButtonsGrid').addEventListener('click', (e) => {
     const btn = e.target.closest('[data-bid-team]');
-    if (btn && !btn.disabled) { if (isConnected()) sendAction({ type: 'PLACE_BID' }); else placeBid(btn.dataset.bidTeam); }
+    if (!btn || btn.disabled) return;
+    if (isConnected()) {
+      btn.disabled = true;
+      btn.classList.add('opacity-70');
+      const labelSpan = btn.querySelector('span');
+      if (labelSpan) labelSpan.textContent = 'BIDDING...';
+      playTone(520, 0.035, 'triangle');
+      sendAction({ type: 'PLACE_BID' });
+      if (pendingBidResetTimer) clearTimeout(pendingBidResetTimer);
+      pendingBidResetTimer = setTimeout(() => {
+        pendingBidResetTimer = null;
+        renderBidTick();
+      }, 2500);
+    } else {
+      placeBid(btn.dataset.bidTeam);
+    }
   });
 
   document.getElementById('franchiseGrid').addEventListener('click', (e) => {
@@ -1071,7 +1101,11 @@ function attachListeners() {
         return;
       }
       syncAnnouncerBtn();
-      showToast(res.enabled ? '🔊 Live Auctioneer Voice ON (auto-mutes if your Mic is ON).' : 'Auctioneer Voice turned OFF.', 'info');
+      if (!res.enabled) {
+        showToast('Auctioneer Voice turned OFF.', 'info');
+      } else if (res.voiceCount > 0) {
+        showToast('🔊 Live Auctioneer Voice ON (auto-mutes if your Mic is ON).', 'info');
+      }
     });
   }
 
@@ -1087,7 +1121,7 @@ window.addEventListener('DOMContentLoaded', async () => {
   const initialSearch = window.location.search || '';
   registerCallbacks({ renderFn: render, toastFn: showToast, soundFn: playTone });
   initVoice({ sendFn: sendAction, toastFn: showToast, uiChangeFn: () => renderVoiceControls(getVoiceState()) });
-  initAnnouncer({ isMicOnFn: () => Boolean(getVoiceState().micOn) });
+  initAnnouncer({ isMicOnFn: () => Boolean(getVoiceState().micOn), toastFn: showToast, soundFn: playTone });
   try {
     const data = await loadInitialData();
     loadedFranchises = data.franchises;

@@ -46,6 +46,25 @@ export class AuctionRoom {
 
   async loadCatalogFromSupabase() {
     if (this.catalog) return this.catalog;
+    const cacheKey = new Request('https://ipl2026-catalog.internal/v1/catalog');
+    const edgeCache = typeof caches !== 'undefined' ? caches.default : null;
+    if (edgeCache) {
+      try {
+        const cachedRes = await edgeCache.match(cacheKey);
+        if (cachedRes) {
+          const cached = await cachedRes.json();
+          if (cached?.franchises?.length > 0 && cached?.players?.length > 0) {
+            this.catalog = {
+              franchises: cached.franchises,
+              players: cached.players,
+              playersById: Object.fromEntries(cached.players.map((p) => [p.id, p]))
+            };
+            return this.catalog;
+          }
+        }
+      } catch (_) {}
+    }
+
     if (!this.env.SUPABASE_URL || !this.env.SUPABASE_SERVICE_ROLE_KEY) {
       this.catalog = { franchises: [], players: [], playersById: {} };
       return this.catalog;
@@ -104,6 +123,16 @@ export class AuctionRoom {
     const result = { franchises, players, playersById };
     if (franchises.length > 0 && players.length > 0) {
       this.catalog = result;
+      if (edgeCache) {
+        try {
+          await edgeCache.put(
+            cacheKey,
+            new Response(JSON.stringify({ franchises, players }), {
+              headers: { 'Content-Type': 'application/json', 'Cache-Control': 'public, max-age=3600' }
+            })
+          );
+        } catch (_) {}
+      }
     }
     return result;
   }
@@ -732,10 +761,9 @@ export class AuctionRoom {
     this.state.bidHistory.unshift({ teamId: compactTeam.id, amount: nextAmount });
     if (this.state.bidHistory.length > 30) this.state.bidHistory.length = 30;
     this.state.deadlineMs = Date.now() + this.state.bidTimerSeconds * 1000;
-    this.scheduleNextAiBid();
-    await this.setNextLiveAlarm();
-    await this.saveState();
     this.broadcastBidTick();
+    this.scheduleNextAiBid();
+    await Promise.all([this.setNextLiveAlarm(), this.saveState()]);
   }
 
   async handleSkipPlayer(ws, meta) {
@@ -758,8 +786,8 @@ export class AuctionRoom {
       this.state.aiNextTeamId = null;
       await this.resolveLivePlayer();
     } else {
-      await this.saveState();
       this.broadcastBidTick();
+      await this.saveState();
     }
   }
 
@@ -1328,10 +1356,9 @@ export class AuctionRoom {
     this.state.bidHistory.unshift({ teamId, amount: nextAmount });
     if (this.state.bidHistory.length > 30) this.state.bidHistory.length = 30;
     this.state.deadlineMs = Date.now() + this.state.bidTimerSeconds * 1000;
-    this.scheduleNextAiBid();
-    await this.setNextLiveAlarm();
-    await this.saveState();
     this.broadcastBidTick();
+    this.scheduleNextAiBid();
+    await Promise.all([this.setNextLiveAlarm(), this.saveState()]);
   }
 
   async alarm() {
@@ -1402,10 +1429,9 @@ export class AuctionRoom {
     this.state.lastOutcome = null;
     this.state.deadlineMs = Date.now() + this.state.bidTimerSeconds * 1000;
     this.state.aiRtmAt = null;
-    this.scheduleNextAiBid();
-    await this.setNextLiveAlarm();
-    await this.saveState();
     this.broadcastState();
+    this.scheduleNextAiBid();
+    await Promise.all([this.setNextLiveAlarm(), this.saveState()]);
   }
 
   async resolveLivePlayer() {
@@ -1495,9 +1521,8 @@ export class AuctionRoom {
     this.state.bidHistory = [];
     this.state.skippedTeamIds = [];
     this.state.deadlineMs = Date.now() + 2200;
-    await this.ctx.storage.setAlarm(this.state.deadlineMs);
-    await this.saveState();
     this.broadcastState();
+    await Promise.all([this.ctx.storage.setAlarm(this.state.deadlineMs), this.saveState()]);
   }
 
   async persistFinalResultsToSupabase() {
