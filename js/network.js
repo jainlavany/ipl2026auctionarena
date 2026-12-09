@@ -21,7 +21,7 @@ export function disconnectRoom() {
   }
 }
 
-export function connectRoom({ workerBaseUrl, roomCode, action = 'create', onWelcome, onTeamAssigned, onRoomNotFound, onQuitBlocked, onQuitConfirmed, onRoomEnded, onBidTick, onState, onChatMessage, onVoicePeers, onVoiceSignal, onError, onClose }) {
+export function connectRoom({ workerBaseUrl, roomCode, action = 'create', onWelcome, onTeamAssigned, onRoomNotFound, onRoomAlreadyStarted, onQuitBlocked, onQuitConfirmed, onRoomEnded, onBidTick, onState, onChatMessage, onVoicePeers, onVoiceSignal, onError, onClose }) {
   disconnectRoom();
 
   const cleanedBase = String(workerBaseUrl || '').trim().replace(/\/+$/, '');
@@ -62,6 +62,7 @@ export function connectRoom({ workerBaseUrl, roomCode, action = 'create', onWelc
       else if (msg.type === 'VOICE_PEERS') onVoicePeers?.(msg.peers);
       else if (msg.type === 'VOICE_SIGNAL') onVoiceSignal?.(msg);
       else if (msg.type === 'ROOM_NOT_FOUND') onRoomNotFound?.(msg.message || 'Room not found.');
+      else if (msg.type === 'ROOM_ALREADY_STARTED') onRoomAlreadyStarted?.(msg.message || 'This room has already started and cannot be joined.');
       else if (msg.type === 'QUIT_BLOCKED') onQuitBlocked?.(msg.message || 'You permanently quit this room and cannot rejoin.');
       else if (msg.type === 'QUIT_CONFIRMED') onQuitConfirmed?.(msg.roomCode);
       else if (msg.type === 'ROOM_ENDED') onRoomEnded?.(msg.message || 'All players left — room has ended.');

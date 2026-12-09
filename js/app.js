@@ -120,6 +120,13 @@ function connectToLiveServer(roomCode, action = 'create') {
       render();
       showToast(message, 'warn');
     },
+    onRoomAlreadyStarted: (message) => {
+      disconnectRoom();
+      deleteCookie('ipl_last_room');
+      state.phase = 'home';
+      render();
+      showToast(message, 'warn');
+    },
     onQuitBlocked: (message) => {
       disconnectRoom();
       setCookie(`ipl_quit_${normalizedCode}`, '1', 12);

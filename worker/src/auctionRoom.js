@@ -265,10 +265,16 @@ export class AuctionRoom {
         }
       }
     } else {
-      // Prevent idle/spectator tabs from locking out legitimate franchise owners during live auctions
-      const isLivePhase = this.state.phase === 'live' || this.state.phase === 'rtm' || this.state.phase === 'between';
-      const spectatorCount = activeSockets.filter((ws) => !(ws.deserializeAttachment?.()?.teamId)).length;
-      if (activeSockets.length >= 12 || (isLivePhase && spectatorCount >= 2)) {
+      // Strictly block new players from joining via code or invite link once the room has started
+      if (this.state.created && this.state.phase !== 'lobby') {
+        server.send(JSON.stringify({
+          type: 'ROOM_ALREADY_STARTED',
+          message: `Room ${roomCode} has already started and is locked for new players.`
+        }));
+        server.close(4003, 'Room already started');
+        return new Response(null, { status: 101, webSocket: client });
+      }
+      if (activeSockets.length >= 12) {
         server.send(JSON.stringify({ type: 'ERROR', message: 'Room is full. Existing owners can still reconnect.' }));
         server.close(4009, 'Room full');
         return new Response(null, { status: 101, webSocket: client });
