@@ -281,6 +281,18 @@ function renderLobby() {
       aiLabel.textContent = state.aiEnabled ? 'AI ON' : 'AI OFF';
       aiLabel.className = state.aiEnabled ? 'text-[#22c55e]' : 'text-neutral-500';
     }
+    const diffWrap = document.getElementById('aiDifficultyWrap');
+    if (diffWrap) {
+      diffWrap.classList.toggle('hidden', !state.aiEnabled);
+      const curDiff = state.aiDifficulty || 'medium';
+      diffWrap.querySelectorAll('[data-ai-diff]').forEach((btn) => {
+        const active = btn.dataset.aiDiff === curDiff;
+        btn.disabled = isGuest;
+        btn.className = active
+          ? 'px-3 py-1 text-[11px] font-extrabold uppercase border border-[#facc15] bg-[#facc15] text-[#07090f] transition'
+          : 'px-3 py-1 text-[11px] font-bold uppercase border border-[#253047] bg-[#0c101a] hover:border-neutral-400 text-neutral-300 transition';
+      });
+    }
   }
   if (guestSummary) {
     guestSummary.classList.toggle('hidden', !isGuest);
@@ -289,7 +301,7 @@ function renderLobby() {
       const purseNote = state.mode === 'mini_2026'
         ? 'Official / Custom IPL 2026 Purses'
         : `Starting Purse: ${formatPrice(state.freshPurseLakhs)}`;
-      guestSummaryText.textContent = `${m.label} · ${purseNote} · Timer: ${state.bidTimerSeconds}s · AI Bots: ${state.aiEnabled ? 'ON' : 'OFF'}`;
+      guestSummaryText.textContent = `${m.label} · ${purseNote} · Timer: ${state.bidTimerSeconds}s · AI Bots: ${state.aiEnabled ? (state.aiDifficulty || 'medium').toUpperCase() : 'OFF'}`;
     }
   }
 
@@ -619,21 +631,54 @@ function renderBidButtons() {
     label.textContent = `NEXT INCREMENT: ${formatPrice(nextAmt)}`;
 
     const myTeam = state.teams.find((t) => t.id === state.myTeamId);
+    const iEnded = (state.endedTeamIds || []).includes(state.myTeamId);
     const iAlreadySkipped = skipped.includes(state.myTeamId);
     const iAmLeading = state.highestBidderId === state.myTeamId;
     const myCheck = myTeam ? validateBid(myTeam, state.currentPlayer, nextAmt) : { allowed: false, reason: '' };
 
     if (myBidBtn) {
-      myBidBtn.disabled = iAmLeading || iAlreadySkipped || !myCheck.allowed;
-      if (iAmLeading) myBidBtn.textContent = `${state.myTeamId} LEADING · ${formatPrice(state.currentBid)}`;
+      myBidBtn.disabled = iEnded || iAmLeading || iAlreadySkipped || !myCheck.allowed;
+      if (iEnded) myBidBtn.textContent = `AUCTION ENDED ✓ (${state.myTeamId})`;
+      else if (iAmLeading) myBidBtn.textContent = `${state.myTeamId} LEADING · ${formatPrice(state.currentBid)}`;
       else if (iAlreadySkipped) myBidBtn.textContent = `SKIPPED (${state.myTeamId})`;
       else if (!myCheck.allowed) myBidBtn.textContent = myCheck.reason || `CANNOT BID (${state.myTeamId})`;
       else myBidBtn.textContent = `BID ${formatPrice(nextAmt)} AS ${state.myTeamId}`;
     }
 
     if (skipBtn) {
-      skipBtn.disabled = iAlreadySkipped || iAmLeading;
-      skipBtn.textContent = iAlreadySkipped ? 'SKIPPED ✓' : 'SKIP LOT';
+      skipBtn.disabled = iEnded || iAlreadySkipped || iAmLeading;
+      skipBtn.textContent = iEnded ? 'DONE ✓' : iAlreadySkipped ? 'SKIPPED ✓' : 'SKIP LOT';
+    }
+  }
+
+  // Update End My Auction button & Sitting-Out Banner
+  const endBtn = document.getElementById('endMyAuctionBtn');
+  const sitBanner = document.getElementById('endedSitOutBanner');
+  const endWrap = document.getElementById('endMyAuctionWrap');
+  if (endWrap && endBtn && sitBanner) {
+    const isFinished = state.phase === 'finished';
+    endWrap.classList.toggle('hidden', isFinished);
+    if (!isFinished) {
+      const myTeam = state.teams.find((t) => t.id === state.myTeamId);
+      const mySize = myTeam ? getEffectiveSquadSize(myTeam) : 0;
+      const iEnded = (state.endedTeamIds || []).includes(state.myTeamId);
+      const iAmLeading = state.phase === 'live' && state.highestBidderId === state.myTeamId;
+      sitBanner.classList.toggle('hidden', !iEnded);
+      endBtn.classList.toggle('hidden', iEnded);
+      if (!iEnded) {
+        const canEnd = mySize >= MIN_SQUAD_SIZE && !iAmLeading;
+        endBtn.disabled = !canEnd;
+        if (mySize < MIN_SQUAD_SIZE) {
+          endBtn.textContent = `END MY AUCTION (${mySize}/${MIN_SQUAD_SIZE} MIN SQUAD)`;
+          endBtn.className = 'w-full py-2 px-3 text-[11px] font-mono-num font-bold uppercase tracking-wider border border-[#253047] bg-[#07090f] opacity-40 cursor-not-allowed text-neutral-400 transition';
+        } else if (iAmLeading) {
+          endBtn.textContent = 'FINISH CURRENT LOT TO END AUCTION';
+          endBtn.className = 'w-full py-2 px-3 text-[11px] font-mono-num font-bold uppercase tracking-wider border border-[#facc15]/40 bg-[#1a1504] opacity-70 cursor-not-allowed text-[#facc15] transition';
+        } else {
+          endBtn.textContent = `✓ END MY AUCTION (${mySize}/${MAX_SQUAD_SIZE} SQUAD READY)`;
+          endBtn.className = 'w-full py-2 px-3 text-[11px] font-mono-num font-extrabold uppercase tracking-wider border border-[#22c55e] bg-[#071d12] hover:bg-[#0d3320] text-[#86efac] transition';
+        }
+      }
     }
   }
 
@@ -718,7 +763,7 @@ function renderFranchises() {
           <div class="flex items-center gap-1.5">
             <span class="font-bold text-xs ${isLeader ? 'text-[#facc15]' : 'text-white'}">${team.id}</span>
             ${isMine ? `<span class="text-[9px] px-1 py-0.5 bg-[#22c55e]/20 text-[#22c55e] font-bold truncate">${escapeHtml(team.ownerName || 'YOU')}</span>` : (state.aiEnabled && !(state.claimedTeams && state.claimedTeams[team.id]) ? `<span class="text-[9px] px-1 py-0.5 bg-sky-950/80 border border-sky-500/40 text-sky-300 font-bold">AI</span>` : '')}
-            ${isLeader ? `<span class="text-[9px] text-[#facc15] font-bold">●</span>` : ''}
+            ${(state.endedTeamIds || []).includes(team.id) ? `<span class="text-[9px] px-1 py-0.5 bg-[#facc15]/20 text-[#facc15] font-bold">DONE</span>` : ''}${isLeader ? `<span class="text-[9px] text-[#facc15] font-bold">●</span>` : ''}
           </div>
           <div class="text-[10px] text-neutral-500 mt-0.5">
             SQ ${getEffectiveSquadSize(team)}/${MAX_SQUAD_SIZE} · OS ${overseas}/${MAX_OVERSEAS}${rtmTag}

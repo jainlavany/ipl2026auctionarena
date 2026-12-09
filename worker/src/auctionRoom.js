@@ -22,7 +22,7 @@ import {
   validateBid
 } from './rules.js';
 import { rateTeamServer } from './rating.js';
-import { pickNextAiBidderServer, shouldAiUseRtmServer } from './ai.js';
+import { getAiDifficultyProfileServer, pickNextAiBidderServer, shouldAiUseRtmServer } from './ai.js';
 
 export class AuctionRoom {
   constructor(ctx, env) {
@@ -127,6 +127,8 @@ export class AuctionRoom {
       miniPursesLakhs: Object.fromEntries(catalog.franchises.map((f) => [f.id, f.miniRemainingPurseLakhs])),
       bidTimerSeconds: 10,
       aiEnabled: false,
+      aiDifficulty: 'medium',
+      endedTeamIds: [],
       aiNextBidAt: null,
       aiNextTeamId: null,
       aiRtmAt: null,
@@ -207,6 +209,8 @@ export class AuctionRoom {
       miniPursesLakhs: this.state.miniPursesLakhs,
       bidTimerSeconds: this.state.bidTimerSeconds,
       aiEnabled: Boolean(this.state.aiEnabled),
+      aiDifficulty: this.state.aiDifficulty || 'medium',
+      endedTeamIds: this.state.endedTeamIds || [],
       deadlineMs: this.state.deadlineMs,
       serverNowMs: Date.now(),
       claimedTeams: Object.fromEntries(
@@ -389,6 +393,8 @@ export class AuctionRoom {
         return this.handlePlaceBid(ws, meta);
       case 'SKIP_PLAYER':
         return this.handleSkipPlayer(ws, meta);
+      case 'END_MY_AUCTION':
+        return this.handleEndMyAuction(ws, meta);
       case 'DECIDE_RTM':
         return this.handleDecideRtm(ws, meta, Boolean(msg.useRtm));
       case 'CHAT_SEND':
@@ -516,6 +522,11 @@ export class AuctionRoom {
       }
     }
 
+    if (['live', 'between', 'rtm'].includes(this.state.phase) && this.areAllHumansEnded()) {
+      this.broadcastVoicePeers();
+      await this.finishAuctionEliminatingAi('🏁 All remaining players have ended their auction — moving to Final Ratings!');
+      return;
+    }
     await this.saveState();
     this.broadcastVoicePeers();
     this.broadcastState();
@@ -571,7 +582,7 @@ export class AuctionRoom {
     this.broadcastState();
   }
 
-  async handleConfigureLobby(ws, meta, { mode, freshPurseCr, bidTimerSeconds, miniPursesLakhs, aiEnabled }) {
+  async handleConfigureLobby(ws, meta, { mode, freshPurseCr, bidTimerSeconds, miniPursesLakhs, aiEnabled, aiDifficulty }) {
     if (this.state.phase !== 'lobby') return;
     if (meta.clientId !== this.state.creatorClientId) return;
 
@@ -586,6 +597,9 @@ export class AuctionRoom {
     }
     if (typeof aiEnabled === 'boolean') {
       this.state.aiEnabled = aiEnabled;
+    }
+    if (['easy', 'medium', 'hard'].includes(aiDifficulty)) {
+      this.state.aiDifficulty = aiDifficulty;
     }
     if (miniPursesLakhs && typeof miniPursesLakhs === 'object') {
       const validIds = new Set(this.catalog.franchises.map((f) => f.id));
@@ -644,6 +658,7 @@ export class AuctionRoom {
     this.state.soldEntries = [];
     this.state.unsoldEntries = [];
     this.state.acceleratedRoundStarted = false;
+    this.state.endedTeamIds = [];
 
     for (const p of this.catalog.players) {
       if (mode === 'fresh') {
@@ -696,6 +711,7 @@ export class AuctionRoom {
     if (this.state.phase !== 'live' || !this.state.currentEntry || !meta.teamId) return;
     const compactTeam = this.state.teams.find((t) => t.id === meta.teamId);
     if (!compactTeam || this.state.highestBidderId === compactTeam.id) return;
+    if ((this.state.endedTeamIds || []).includes(compactTeam.id)) return;
     if ((this.state.skippedTeamIds || []).includes(compactTeam.id)) return;
 
     const hydratedTeam = this.hydrateTeam(compactTeam);
@@ -730,7 +746,9 @@ export class AuctionRoom {
 
     this.state.skippedTeamIds.push(meta.teamId);
 
-    const participating = Object.keys(this.state.claimedTeams);
+    if ((this.state.endedTeamIds || []).includes(meta.teamId)) return;
+    const endedSet = new Set(this.state.endedTeamIds || []);
+    const participating = Object.keys(this.state.claimedTeams).filter((id) => !endedSet.has(id));
     const eligibleToSkip = participating.filter((id) => id !== this.state.highestBidderId);
     const allSkipped = eligibleToSkip.length > 0 && eligibleToSkip.every((id) => this.state.skippedTeamIds.includes(id));
 
@@ -747,6 +765,101 @@ export class AuctionRoom {
       await this.saveState();
       this.broadcastBidTick();
     }
+  }
+
+
+  areAllHumansEnded() {
+    const claimedIds = Object.keys(this.state?.claimedTeams || {});
+    if (claimedIds.length === 0) return false;
+    const endedSet = new Set(this.state?.endedTeamIds || []);
+    return claimedIds.every((id) => endedSet.has(id));
+  }
+
+  async finishAuctionEliminatingAi(reasonText) {
+    this.state.phase = 'finished';
+    this.state.currentEntry = null;
+    this.state.rtmOffer = null;
+    this.state.highestBidderId = null;
+    this.state.bidHistory = [];
+    this.state.skippedTeamIds = [];
+    this.state.deadlineMs = null;
+    this.state.aiNextBidAt = null;
+    this.state.aiNextTeamId = null;
+    this.state.aiRtmAt = null;
+    if (reasonText) {
+      const sysMsg = {
+        id: `${Date.now()}-allend`,
+        teamId: 'AUCTION',
+        teamColor: '#22c55e',
+        ownerName: 'ROOM',
+        text: reasonText,
+        ts: Date.now()
+      };
+      this.chatHistory.push(sysMsg);
+      if (this.chatHistory.length > 50) this.chatHistory.splice(0, this.chatHistory.length - 50);
+      const chatPayload = JSON.stringify({ type: 'CHAT_MESSAGE', message: sysMsg });
+      for (const sock of this.ctx.getWebSockets()) {
+        if (!sock.deserializeAttachment?.()?.teamId) continue;
+        try { sock.send(chatPayload); } catch {}
+      }
+    }
+    await this.saveState();
+    await this.persistFinalResultsToSupabase();
+    this.broadcastState();
+    await this.ctx.storage.setAlarm(Date.now() + 30 * 60 * 1000);
+  }
+
+  async handleEndMyAuction(ws, meta) {
+    if (!this.state || !meta.teamId || !meta.clientId) return;
+    if (!['live', 'between', 'rtm'].includes(this.state.phase)) return;
+    if (!Array.isArray(this.state.endedTeamIds)) this.state.endedTeamIds = [];
+    if (this.state.endedTeamIds.includes(meta.teamId)) return;
+
+    if (this.state.phase === 'live' && this.state.highestBidderId === meta.teamId) {
+      ws.send(JSON.stringify({ type: 'ERROR', message: 'You are currently the highest bidder — finish this lot first!' }));
+      return;
+    }
+    const compactTeam = this.state.teams.find((t) => t.id === meta.teamId);
+    if (!compactTeam) return;
+    const effSize = getEffectiveSquadSize(this.hydrateTeam(compactTeam));
+    if (effSize < MIN_SQUAD_SIZE) {
+      ws.send(JSON.stringify({ type: 'ERROR', message: `Need at least ${MIN_SQUAD_SIZE} players to end your auction (you have ${effSize}).` }));
+      return;
+    }
+
+    this.state.endedTeamIds.push(meta.teamId);
+
+    const sysMsg = {
+      id: `${Date.now()}-end-${meta.teamId}`,
+      teamId: meta.teamId,
+      teamColor: '#facc15',
+      ownerName: 'DONE',
+      text: `✓ ${meta.teamId} ended their auction (${effSize} players) and is sitting out until finish.`,
+      ts: Date.now()
+    };
+    this.chatHistory.push(sysMsg);
+    if (this.chatHistory.length > 50) this.chatHistory.splice(0, this.chatHistory.length - 50);
+    const chatPayload = JSON.stringify({ type: 'CHAT_MESSAGE', message: sysMsg });
+    for (const sock of this.ctx.getWebSockets()) {
+      if (!sock.deserializeAttachment?.()?.teamId) continue;
+      try { sock.send(chatPayload); } catch {}
+    }
+
+    // If ALL human franchise owners have ended their auction, eliminate AI & jump to finished screens!
+    if (this.areAllHumansEnded()) {
+      await this.finishAuctionEliminatingAi('🏁 All players ended their auction — AI eliminated! Moving to Ratings, Trade Window & Season Simulator.');
+      return;
+    }
+
+    // Otherwise auto-skip current lot for this ended team
+    if (this.state.phase === 'live' && this.state.currentEntry) {
+      if (!this.state.skippedTeamIds) this.state.skippedTeamIds = [];
+      if (!this.state.skippedTeamIds.includes(meta.teamId)) {
+        this.state.skippedTeamIds.push(meta.teamId);
+      }
+    }
+    await this.saveState();
+    this.broadcastState();
   }
 
   async handleDecideRtm(ws, meta, useRtm) {
@@ -1150,17 +1263,21 @@ export class AuctionRoom {
       hydratedPlayer.activeBasePrice,
       this.state.highestBidderId !== null
     );
+    const diff = this.state.aiDifficulty || 'medium';
     const chosenId = pickNextAiBidderServer({
       hydratedTeams,
       aiTeamIds,
       player: hydratedPlayer,
       nextBid: nextAmt,
       highestBidderId: this.state.highestBidderId,
-      skippedTeamIds: this.state.skippedTeamIds
+      skippedTeamIds: this.state.skippedTeamIds,
+      bidHistory: this.state.bidHistory || [],
+      difficulty: diff
     });
     if (!chosenId) return false;
 
-    const delayMs = 1100 + Math.floor(Math.random() * 1400);
+    const prof = getAiDifficultyProfileServer(diff);
+    const delayMs = prof.delayMin + Math.floor(Math.random() * (prof.delayMax - prof.delayMin));
     const fireAt = Date.now() + delayMs;
     if (this.state.deadlineMs && fireAt < this.state.deadlineMs - 250) {
       this.state.aiNextBidAt = fireAt;
@@ -1234,7 +1351,7 @@ export class AuctionRoom {
         const rtmCompact = this.state.teams.find((t) => t.id === this.state.rtmOffer.rtmTeamId);
         const player = this.hydratePlayerEntry(this.state.currentEntry);
         const useRtm = rtmCompact && player
-          ? shouldAiUseRtmServer(this.hydrateTeam(rtmCompact), player, this.state.rtmOffer.price)
+          ? shouldAiUseRtmServer(this.hydrateTeam(rtmCompact), player, this.state.rtmOffer.price, this.state.aiDifficulty || 'medium')
           : false;
         await this.resolveRtm(useRtm);
       } else {
@@ -1299,7 +1416,8 @@ export class AuctionRoom {
       entry.formerFranchise !== this.state.highestBidderId
     ) {
       const rtmCompact = this.state.teams.find((t) => t.id === entry.formerFranchise);
-      if (rtmCompact && getRemainingRtmCards(rtmCompact) > 0) {
+      const rtmEnded = (this.state.endedTeamIds || []).includes(entry.formerFranchise);
+      if (rtmCompact && !rtmEnded && getRemainingRtmCards(rtmCompact) > 0) {
         const check = validateBid(this.hydrateTeam(rtmCompact), player, this.state.currentBid);
         if (check.allowed) {
           this.state.phase = 'rtm';

@@ -24,7 +24,7 @@ import {
   buildRtmOfferCommentary,
   buildTradeCommentary
 } from './commentary.js';
-import { pickNextAiBidder, shouldAiUseRtm } from './ai.js';
+import { getAiDifficultyProfile, pickNextAiBidder, shouldAiUseRtm } from './ai.js';
 import {
   announceBid,
   announceCountdown,
@@ -116,6 +116,8 @@ export function createInitialState(franchisesData, playersData) {
     myOwnerName: '',
     bidTimerSeconds: 10,
     aiEnabled: true,
+    aiDifficulty: 'medium',
+    endedTeamIds: [],
     secondsLeft: 10,
     activeTab: 'floor',
     poolFilterSet: 'ALL',
@@ -313,6 +315,7 @@ export function launchLiveAuction() {
     }
   }
   state.acceleratedRoundStarted = false;
+  state.endedTeamIds = [];
 
   // Sort auction pool by active base price descending so marquee players come out first
   state.pool = sortPoolByAuctionSets(state.pool.map((p) => ({ ...p, auctionSet: getAuctionSetId(p) })));
@@ -438,7 +441,7 @@ function resolveCurrentPlayerAutomatically() {
         if (state.aiEnabled && rtmTeam.id !== state.myTeamId) {
           aiBidTimeout = setTimeout(() => {
             if (state.phase === 'rtm' && state.rtmOffer && state.rtmOffer.rtmTeamId === rtmTeam.id) {
-              decideRtm(shouldAiUseRtm(rtmTeam, player, state.rtmOffer.price));
+              decideRtm(shouldAiUseRtm(rtmTeam, player, state.rtmOffer.price, state.aiDifficulty || 'medium'));
             }
           }, 1500);
         }
@@ -576,7 +579,9 @@ export function skipCurrentPlayer(teamId) {
         player: state.currentPlayer,
         nextBid: nextAmt,
         highestBidderId: state.highestBidderId,
-        skippedTeamIds: state.skippedTeamIds
+        skippedTeamIds: state.skippedTeamIds,
+        bidHistory: state.bidHistory || [],
+        difficulty: state.aiDifficulty || 'medium'
       });
       if (aiWinner) {
         if (aiBidTimeout) clearTimeout(aiBidTimeout);
@@ -708,23 +713,60 @@ function scheduleLocalAiBid() {
     state.currentPlayer.activeBasePrice,
     state.highestBidderId !== null
   );
+  const diff = state.aiDifficulty || 'medium';
   const chosenTeamId = pickNextAiBidder({
     teams: state.teams,
     aiTeamIds,
     player: state.currentPlayer,
     nextBid: nextAmt,
     highestBidderId: state.highestBidderId,
-    skippedTeamIds: state.skippedTeamIds
+    skippedTeamIds: state.skippedTeamIds,
+    bidHistory: state.bidHistory || [],
+    difficulty: diff
   });
   if (!chosenTeamId) return;
 
-  // Faster pace if human already skipped this player
+  const prof = getAiDifficultyProfile(diff);
   const humanSkipped = (state.skippedTeamIds || []).includes(state.myTeamId);
-  const delayMs = humanSkipped ? 420 : (1100 + Math.floor(Math.random() * 1300));
+  const delayMs = humanSkipped ? 380 : (prof.delayMin + Math.floor(Math.random() * (prof.delayMax - prof.delayMin)));
   aiBidTimeout = setTimeout(() => {
     aiBidTimeout = null;
     if (state.phase === 'live' && state.currentPlayer && state.aiEnabled && !state.myClientId) {
       placeBid(chosenTeamId);
     }
   }, delayMs);
+}
+
+
+export function endMyAuctionLocal() {
+  if (!['live', 'between', 'rtm'].includes(state.phase)) return;
+  if (state.phase === 'live' && state.highestBidderId === state.myTeamId) {
+    onNotify('You are currently the highest bidder — finish this lot first!', 'warn');
+    return;
+  }
+  const myTeam = state.teams.find((t) => t.id === state.myTeamId);
+  if (!myTeam) return;
+  const effSize = getEffectiveSquadSize(myTeam);
+  if (effSize < MIN_SQUAD_SIZE) {
+    onNotify(`Need at least ${MIN_SQUAD_SIZE} players to end your auction (you have ${effSize}).`, 'warn');
+    return;
+  }
+  if (!Array.isArray(state.endedTeamIds)) state.endedTeamIds = [];
+  if (!state.endedTeamIds.includes(state.myTeamId)) {
+    state.endedTeamIds.push(state.myTeamId);
+  }
+  // In local solo mode, all human players (you) have ended — eliminate AI & move to post-auction screens!
+  clearTimers();
+  state.phase = 'finished';
+  state.currentPlayer = null;
+  state.currentBid = 0;
+  state.highestBidderId = null;
+  state.bidHistory = [];
+  state.skippedTeamIds = [];
+  state.rtmOffer = null;
+  state.lastOutcome = null;
+  state.activeTab = 'ratings';
+  onPlaySound(660, 0.22, 'triangle');
+  onNotify('🏁 Auction ended & AI eliminated — welcome to Ratings, Trade Window & Season Simulator!', 'success');
+  onStateChange();
 }

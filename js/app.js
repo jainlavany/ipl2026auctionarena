@@ -6,6 +6,7 @@ import { deleteCookie, getCookie, setCookie } from './cookies.js';
 import {
   cancelLocalTrade,
   decideRtm,
+  endMyAuctionLocal,
   initState,
   launchLiveAuction,
   loadPrivateWatchlist,
@@ -83,6 +84,8 @@ function applyServerState(serverState) {
     if (serverState.miniPursesLakhs) state.miniPursesLakhs = serverState.miniPursesLakhs;
     state.bidTimerSeconds = serverState.bidTimerSeconds;
     state.aiEnabled = Boolean(serverState.aiEnabled);
+    state.aiDifficulty = serverState.aiDifficulty || 'medium';
+    state.endedTeamIds = Array.isArray(serverState.endedTeamIds) ? serverState.endedTeamIds : [];
     state.deadlineMs = serverState.deadlineMs;
     state.claimedTeams = serverState.claimedTeams || {};
     state.preRetentionPicks = serverState.preRetentionPicks || state.preRetentionPicks;
@@ -127,6 +130,11 @@ function applyServerState(serverState) {
   }
   if (state.phase === 'retention' && prevPhase !== 'retention' && state.myTeamId) {
     state.retentionSelectedTeamId = state.myTeamId;
+  }
+  if (state.phase === 'finished' && prevPhase !== 'finished' && prevPhase !== 'home' && prevPhase !== 'lobby') {
+    state.activeTab = 'ratings';
+    showToast('🏁 Auction Finished! Opening Ratings, Trade Window & Season Simulator.', 'success');
+    playTone(740, 0.18, 'triangle');
   }
   if (state.roomCode && state.roomCode !== prevRoomCode) {
     loadPrivateWatchlist(state.roomCode);
@@ -999,17 +1007,46 @@ function attachListeners() {
     }
   }
 
-  // Smart AI Franchises Toggle (Lobby)
+  // Smart AI Franchises Toggle + Difficulty Mode (Lobby)
   const aiBotsToggle = document.getElementById('aiBotsToggle');
   if (aiBotsToggle) {
     aiBotsToggle.addEventListener('change', (e) => {
       const enabled = Boolean(e.target.checked);
       state.aiEnabled = enabled;
       if (isConnected()) {
-        sendAction({ type: 'CONFIGURE_LOBBY', aiEnabled: enabled });
+        sendAction({ type: 'CONFIGURE_LOBBY', aiEnabled: enabled, aiDifficulty: state.aiDifficulty || 'medium' });
       }
-      showToast(enabled ? '🤖 Smart AI Franchise Managers enabled!' : 'AI Franchise Managers turned OFF.', 'info');
+      showToast(enabled ? `🤖 Smart AI enabled (${(state.aiDifficulty || 'medium').toUpperCase()} mode)!` : 'AI Franchise Managers turned OFF.', 'info');
       render();
+    });
+  }
+
+  const aiDiffWrap = document.getElementById('aiDifficultyWrap');
+  if (aiDiffWrap) {
+    aiDiffWrap.addEventListener('click', (e) => {
+      const btn = e.target.closest('[data-ai-diff]');
+      if (!btn || btn.disabled) return;
+      const diff = btn.dataset.aiDiff;
+      if (!['easy', 'medium', 'hard'].includes(diff)) return;
+      state.aiDifficulty = diff;
+      if (isConnected()) {
+        sendAction({ type: 'CONFIGURE_LOBBY', aiEnabled: Boolean(state.aiEnabled), aiDifficulty: diff });
+      }
+      showToast(`🤖 AI Difficulty set to ${diff.toUpperCase()}!`, 'info');
+      render();
+    });
+  }
+
+  // End My Auction Button (Live Floor — unlocks at 18+ min squad)
+  const endMyAuctionBtn = document.getElementById('endMyAuctionBtn');
+  if (endMyAuctionBtn) {
+    endMyAuctionBtn.addEventListener('click', () => {
+      if (endMyAuctionBtn.disabled) return;
+      if (isConnected()) {
+        sendAction({ type: 'END_MY_AUCTION' });
+      } else {
+        endMyAuctionLocal();
+      }
     });
   }
 
