@@ -22,6 +22,7 @@ import {
   validateBid
 } from './rules.js';
 import { rateTeamServer } from './rating.js';
+import { pickNextAiBidderServer, shouldAiUseRtmServer } from './ai.js';
 
 export class AuctionRoom {
   constructor(ctx, env) {
@@ -125,6 +126,10 @@ export class AuctionRoom {
       freshPurseLakhs: 12500,
       miniPursesLakhs: Object.fromEntries(catalog.franchises.map((f) => [f.id, f.miniRemainingPurseLakhs])),
       bidTimerSeconds: 10,
+      aiEnabled: false,
+      aiNextBidAt: null,
+      aiNextTeamId: null,
+      aiRtmAt: null,
       deadlineMs: null,
       creatorClientId: null,
       acceleratedRoundStarted: false,
@@ -201,6 +206,7 @@ export class AuctionRoom {
       freshPurseLakhs: this.state.freshPurseLakhs,
       miniPursesLakhs: this.state.miniPursesLakhs,
       bidTimerSeconds: this.state.bidTimerSeconds,
+      aiEnabled: Boolean(this.state.aiEnabled),
       deadlineMs: this.state.deadlineMs,
       serverNowMs: Date.now(),
       claimedTeams: Object.fromEntries(
@@ -565,7 +571,7 @@ export class AuctionRoom {
     this.broadcastState();
   }
 
-  async handleConfigureLobby(ws, meta, { mode, freshPurseCr, bidTimerSeconds, miniPursesLakhs }) {
+  async handleConfigureLobby(ws, meta, { mode, freshPurseCr, bidTimerSeconds, miniPursesLakhs, aiEnabled }) {
     if (this.state.phase !== 'lobby') return;
     if (meta.clientId !== this.state.creatorClientId) return;
 
@@ -577,6 +583,9 @@ export class AuctionRoom {
     }
     if (bidTimerSeconds != null) {
       this.state.bidTimerSeconds = Math.min(20, Math.max(5, Number(bidTimerSeconds) || 10));
+    }
+    if (typeof aiEnabled === 'boolean') {
+      this.state.aiEnabled = aiEnabled;
     }
     if (miniPursesLakhs && typeof miniPursesLakhs === 'object') {
       const validIds = new Set(this.catalog.franchises.map((f) => f.id));
@@ -707,7 +716,8 @@ export class AuctionRoom {
     this.state.bidHistory.unshift({ teamId: compactTeam.id, amount: nextAmount });
     if (this.state.bidHistory.length > 30) this.state.bidHistory.length = 30;
     this.state.deadlineMs = Date.now() + this.state.bidTimerSeconds * 1000;
-    await this.ctx.storage.setAlarm(this.state.deadlineMs);
+    this.scheduleNextAiBid();
+    await this.setNextLiveAlarm();
     await this.saveState();
     this.broadcastBidTick();
   }
@@ -725,7 +735,14 @@ export class AuctionRoom {
     const allSkipped = eligibleToSkip.length > 0 && eligibleToSkip.every((id) => this.state.skippedTeamIds.includes(id));
 
     if (allSkipped) {
-      await this.resolveLivePlayer();
+      if (this.state.aiEnabled && this.state.aiNextTeamId) {
+        this.state.aiNextBidAt = Date.now() + 450;
+        await this.setNextLiveAlarm();
+        await this.saveState();
+        this.broadcastBidTick();
+      } else {
+        await this.resolveLivePlayer();
+      }
     } else {
       await this.saveState();
       this.broadcastBidTick();
@@ -1112,16 +1129,117 @@ export class AuctionRoom {
     this.broadcastState();
   }
 
+  getAiTeamIds() {
+    if (!this.state?.aiEnabled) return new Set();
+    const claimed = this.state.claimedTeams || {};
+    return new Set((this.state.teams || []).map((t) => t.id).filter((id) => !claimed[id]));
+  }
+
+  scheduleNextAiBid() {
+    this.state.aiNextBidAt = null;
+    this.state.aiNextTeamId = null;
+    if (!this.state.aiEnabled || this.state.phase !== 'live' || !this.state.currentEntry) return false;
+    const aiTeamIds = this.getAiTeamIds();
+    if (aiTeamIds.size === 0) return false;
+
+    const hydratedPlayer = this.hydratePlayerEntry(this.state.currentEntry);
+    if (!hydratedPlayer) return false;
+    const hydratedTeams = this.state.teams.map((t) => this.hydrateTeam(t));
+    const nextAmt = getNextBidAmount(
+      this.state.currentBid,
+      hydratedPlayer.activeBasePrice,
+      this.state.highestBidderId !== null
+    );
+    const chosenId = pickNextAiBidderServer({
+      hydratedTeams,
+      aiTeamIds,
+      player: hydratedPlayer,
+      nextBid: nextAmt,
+      highestBidderId: this.state.highestBidderId,
+      skippedTeamIds: this.state.skippedTeamIds
+    });
+    if (!chosenId) return false;
+
+    const delayMs = 1100 + Math.floor(Math.random() * 1400);
+    const fireAt = Date.now() + delayMs;
+    if (this.state.deadlineMs && fireAt < this.state.deadlineMs - 250) {
+      this.state.aiNextBidAt = fireAt;
+      this.state.aiNextTeamId = chosenId;
+      return true;
+    }
+    return false;
+  }
+
+  async setNextLiveAlarm() {
+    const candidates = [this.state.deadlineMs, this.state.aiNextBidAt].filter((t) => Number.isFinite(t));
+    if (candidates.length === 0) return;
+    await this.ctx.storage.setAlarm(Math.min(...candidates));
+  }
+
+  async executeScheduledAiBid() {
+    const teamId = this.state.aiNextTeamId;
+    this.state.aiNextBidAt = null;
+    this.state.aiNextTeamId = null;
+    if (!teamId || this.state.phase !== 'live' || !this.state.currentEntry) return;
+
+    const compactTeam = this.state.teams.find((t) => t.id === teamId);
+    if (!compactTeam || this.state.highestBidderId === teamId) {
+      await this.setNextLiveAlarm();
+      return;
+    }
+    const hydratedTeam = this.hydrateTeam(compactTeam);
+    const hydratedPlayer = this.hydratePlayerEntry(this.state.currentEntry);
+    const nextAmount = getNextBidAmount(
+      this.state.currentBid,
+      hydratedPlayer.activeBasePrice,
+      this.state.highestBidderId !== null
+    );
+    const check = validateBid(hydratedTeam, hydratedPlayer, nextAmount);
+    if (!check.allowed) {
+      this.scheduleNextAiBid();
+      await this.setNextLiveAlarm();
+      await this.saveState();
+      return;
+    }
+
+    this.state.currentBid = nextAmount;
+    this.state.highestBidderId = teamId;
+    this.state.bidHistory.unshift({ teamId, amount: nextAmount });
+    if (this.state.bidHistory.length > 30) this.state.bidHistory.length = 30;
+    this.state.deadlineMs = Date.now() + this.state.bidTimerSeconds * 1000;
+    this.scheduleNextAiBid();
+    await this.setNextLiveAlarm();
+    await this.saveState();
+    this.broadcastBidTick();
+  }
+
   async alarm() {
     await this.ensureLoaded();
     if (this.ctx.getWebSockets().length === 0) {
       await this.destroyRoomNow();
       return;
     }
+    const now = Date.now();
     if (this.state.phase === 'live') {
-      await this.resolveLivePlayer();
+      if (this.state.deadlineMs && now >= this.state.deadlineMs - 150) {
+        await this.resolveLivePlayer();
+      } else if (this.state.aiNextBidAt && now >= this.state.aiNextBidAt - 150) {
+        await this.executeScheduledAiBid();
+      } else {
+        await this.setNextLiveAlarm();
+      }
     } else if (this.state.phase === 'rtm') {
-      await this.resolveRtm(false);
+      if (this.state.aiRtmAt && now >= this.state.aiRtmAt - 150 && this.state.rtmOffer) {
+        this.state.aiRtmAt = null;
+        const rtmCompact = this.state.teams.find((t) => t.id === this.state.rtmOffer.rtmTeamId);
+        const player = this.hydratePlayerEntry(this.state.currentEntry);
+        const useRtm = rtmCompact && player
+          ? shouldAiUseRtmServer(this.hydrateTeam(rtmCompact), player, this.state.rtmOffer.price)
+          : false;
+        await this.resolveRtm(useRtm);
+      } else {
+        await this.resolveRtm(false);
+      }
     } else if (this.state.phase === 'between') {
       await this.loadNextPlayer();
     } else if (this.state.phase === 'lobby' || this.state.phase === 'retention' || this.state.phase === 'finished') {
@@ -1162,7 +1280,9 @@ export class AuctionRoom {
     this.state.rtmOffer = null;
     this.state.lastOutcome = null;
     this.state.deadlineMs = Date.now() + this.state.bidTimerSeconds * 1000;
-    await this.ctx.storage.setAlarm(this.state.deadlineMs);
+    this.state.aiRtmAt = null;
+    this.scheduleNextAiBid();
+    await this.setNextLiveAlarm();
     await this.saveState();
     this.broadcastState();
   }
@@ -1190,7 +1310,15 @@ export class AuctionRoom {
             price: this.state.currentBid
           };
           this.state.deadlineMs = Date.now() + 8000;
-          await this.ctx.storage.setAlarm(this.state.deadlineMs);
+          this.state.aiNextBidAt = null;
+          this.state.aiNextTeamId = null;
+          if (this.getAiTeamIds().has(rtmCompact.id)) {
+            this.state.aiRtmAt = Date.now() + 1600;
+            await this.ctx.storage.setAlarm(this.state.aiRtmAt);
+          } else {
+            this.state.aiRtmAt = null;
+            await this.ctx.storage.setAlarm(this.state.deadlineMs);
+          }
           await this.saveState();
           this.broadcastState();
           return;

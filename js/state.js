@@ -24,6 +24,15 @@ import {
   buildRtmOfferCommentary,
   buildTradeCommentary
 } from './commentary.js';
+import { pickNextAiBidder, shouldAiUseRtm } from './ai.js';
+import {
+  announceBid,
+  announceCountdown,
+  announceNewLot,
+  announceOutcome,
+  announceRtmOffer,
+  announceTrade
+} from './announcer.js';
 
 export const MODE_META = {
   fresh: {
@@ -48,6 +57,7 @@ export const MODE_META = {
 
 let countdownInterval = null;
 let transitionTimeout = null;
+let aiBidTimeout = null;
 let onStateChange = () => {};
 let onNotify = () => {};
 let onPlaySound = () => {};
@@ -68,6 +78,10 @@ export function clearTimers() {
   if (transitionTimeout) {
     clearTimeout(transitionTimeout);
     transitionTimeout = null;
+  }
+  if (aiBidTimeout) {
+    clearTimeout(aiBidTimeout);
+    aiBidTimeout = null;
   }
 }
 
@@ -101,6 +115,7 @@ export function createInitialState(franchisesData, playersData) {
     acceleratedRoundStarted: false,
     myOwnerName: '',
     bidTimerSeconds: 10,
+    aiEnabled: true,
     secondsLeft: 10,
     activeTab: 'floor',
     poolFilterSet: 'ALL',
@@ -352,8 +367,10 @@ function loadNextPlayerAutomatically() {
 
   const isTarget = Array.isArray(state.watchlistIds) && state.watchlistIds.includes(state.currentPlayer.id);
   pushCommentary(buildNewLotCommentary(state.currentPlayer, isTarget));
+  announceNewLot(state.currentPlayer);
   onPlaySound(520, 0.09, 'triangle');
   startCountdownTimer();
+  scheduleLocalAiBid();
   onStateChange();
 }
 
@@ -362,7 +379,16 @@ function startCountdownTimer() {
   countdownInterval = setInterval(() => {
     if (state.phase === 'live' && state.currentPlayer) {
       state.secondsLeft -= 1;
-      if (state.secondsLeft <= 3 && state.secondsLeft > 0) onPlaySound(440, 0.05, 'sine');
+      if (state.secondsLeft <= 3 && state.secondsLeft > 0) {
+        onPlaySound(440, 0.05, 'sine');
+        announceCountdown({
+          phase: state.phase,
+          playerId: state.currentPlayer.id,
+          currentBid: state.currentBid,
+          highestBidderId: state.highestBidderId,
+          secondsLeft: state.secondsLeft
+        });
+      }
       if (state.secondsLeft <= 0) {
         resolveCurrentPlayerAutomatically();
       } else {
@@ -406,8 +432,16 @@ function resolveCurrentPlayerAutomatically() {
         };
         state.secondsLeft = 8;
         pushCommentary(buildRtmOfferCommentary(state.rtmOffer));
+        announceRtmOffer(state.rtmOffer);
         onPlaySound(600, 0.14, 'triangle');
         startCountdownTimer();
+        if (state.aiEnabled && rtmTeam.id !== state.myTeamId) {
+          aiBidTimeout = setTimeout(() => {
+            if (state.phase === 'rtm' && state.rtmOffer && state.rtmOffer.rtmTeamId === rtmTeam.id) {
+              decideRtm(shouldAiUseRtm(rtmTeam, player, state.rtmOffer.price));
+            }
+          }, 1500);
+        }
         onStateChange();
         return;
       }
@@ -453,6 +487,7 @@ function finalizePlayerSale(winnerTeamId, price, viaRtm) {
   }
 
   pushCommentary(buildOutcomeCommentary(state.lastOutcome, player));
+  announceOutcome(state.lastOutcome);
   state.phase = 'between';
   state.rtmOffer = null;
   state.currentPlayer = null;
@@ -497,13 +532,16 @@ export function placeBid(teamId) {
   state.highestBidderId = teamId;
   state.bidHistory.unshift({ teamId, amount: nextAmount });
   state.secondsLeft = state.bidTimerSeconds;
-  pushCommentary(buildBidCommentary({
+  const bidMeta = {
     player: state.currentPlayer,
     teamId,
     amount: nextAmount,
     bidHistory: state.bidHistory
-  }));
+  };
+  pushCommentary(buildBidCommentary(bidMeta));
+  announceBid(bidMeta);
   onPlaySound(680, 0.07, 'sine');
+  scheduleLocalAiBid();
   onStateChange();
 }
 
@@ -529,6 +567,28 @@ export function skipCurrentPlayer(teamId) {
   const allSkipped = eligibleToSkip.length > 0 && eligibleToSkip.every((id) => state.skippedTeamIds.includes(id));
 
   if (allSkipped) {
+    if (state.aiEnabled && !state.myClientId) {
+      const nextAmt = getNextBidAmount(state.currentBid, state.currentPlayer.activeBasePrice, state.highestBidderId !== null);
+      const aiIds = new Set(state.teams.map((t) => t.id).filter((id) => id !== state.myTeamId));
+      const aiWinner = pickNextAiBidder({
+        teams: state.teams,
+        aiTeamIds: aiIds,
+        player: state.currentPlayer,
+        nextBid: nextAmt,
+        highestBidderId: state.highestBidderId,
+        skippedTeamIds: state.skippedTeamIds
+      });
+      if (aiWinner) {
+        if (aiBidTimeout) clearTimeout(aiBidTimeout);
+        aiBidTimeout = setTimeout(() => {
+          if (state.phase === 'live' && state.currentPlayer) {
+            placeBid(aiWinner);
+          }
+        }, 380);
+        onStateChange();
+        return;
+      }
+    }
     onNotify(
       state.highestBidderId
         ? `All other participants skipped — hammered SOLD to ${state.highestBidderId}!`
@@ -621,6 +681,7 @@ export function respondLocalTrade(tradeId, accept) {
   state.tradeHistory.unshift(completed);
   state.seasonSimulation = null; // Reset simulation so user can re-run with updated squads
   pushCommentary(buildTradeCommentary(completed));
+  announceTrade(completed);
   onNotify(`Trade completed: ${completed.offerPlayerName} ↔ ${completed.requestPlayerName}!`, 'success');
   onPlaySound(780, 0.14, 'triangle');
   onStateChange();
@@ -630,4 +691,40 @@ export function cancelLocalTrade(tradeId) {
   if (!Array.isArray(state.tradeProposals)) return;
   state.tradeProposals = state.tradeProposals.filter((p) => p.id !== tradeId);
   onStateChange();
+}
+
+
+function scheduleLocalAiBid() {
+  if (aiBidTimeout) {
+    clearTimeout(aiBidTimeout);
+    aiBidTimeout = null;
+  }
+  if (!state.aiEnabled || state.myClientId || state.phase !== 'live' || !state.currentPlayer) return;
+  const aiTeamIds = new Set(state.teams.map((t) => t.id).filter((id) => id !== state.myTeamId));
+  if (aiTeamIds.size === 0) return;
+
+  const nextAmt = getNextBidAmount(
+    state.currentBid,
+    state.currentPlayer.activeBasePrice,
+    state.highestBidderId !== null
+  );
+  const chosenTeamId = pickNextAiBidder({
+    teams: state.teams,
+    aiTeamIds,
+    player: state.currentPlayer,
+    nextBid: nextAmt,
+    highestBidderId: state.highestBidderId,
+    skippedTeamIds: state.skippedTeamIds
+  });
+  if (!chosenTeamId) return;
+
+  // Faster pace if human already skipped this player
+  const humanSkipped = (state.skippedTeamIds || []).includes(state.myTeamId);
+  const delayMs = humanSkipped ? 420 : (1100 + Math.floor(Math.random() * 1300));
+  aiBidTimeout = setTimeout(() => {
+    aiBidTimeout = null;
+    if (state.phase === 'live' && state.currentPlayer && state.aiEnabled && !state.myClientId) {
+      placeBid(chosenTeamId);
+    }
+  }, delayMs);
 }

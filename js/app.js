@@ -32,6 +32,18 @@ import {
 import { connectRoom, disconnectRoom, isConnected, sendAction } from './network.js';
 import { openSquadModal, render, renderChatWidget, renderCommentaryStrip, renderVoiceControls, showChatPopup, showToast, spawnFloatingReaction } from './ui.js';
 import { cleanupVoice, getVoiceState, handleVoicePeersUpdate, handleVoiceSignal, initVoice, setVoiceIceServers, setVoiceTeamId, toggleMic, toggleSpeaker } from './voice.js';
+import {
+  announceBid,
+  announceCountdown,
+  announceNewLot,
+  announceOutcome,
+  announceRtmOffer,
+  announceTrade,
+  initAnnouncer,
+  isAnnouncerEnabled,
+  stopAnnouncer,
+  toggleAnnouncer
+} from './announcer.js';
 
 let soundEnabled = true;
 let audioCtx = null;
@@ -70,6 +82,7 @@ function applyServerState(serverState) {
     state.freshPurseLakhs = serverState.freshPurseLakhs;
     if (serverState.miniPursesLakhs) state.miniPursesLakhs = serverState.miniPursesLakhs;
     state.bidTimerSeconds = serverState.bidTimerSeconds;
+    state.aiEnabled = Boolean(serverState.aiEnabled);
     state.deadlineMs = serverState.deadlineMs;
     state.claimedTeams = serverState.claimedTeams || {};
     state.preRetentionPicks = serverState.preRetentionPicks || state.preRetentionPicks;
@@ -121,6 +134,7 @@ function applyServerState(serverState) {
   if (state.phase === 'live' && state.currentPlayer && state.currentPlayer.id !== prevPlayerId) {
     const isTarget = Array.isArray(state.watchlistIds) && state.watchlistIds.includes(state.currentPlayer.id);
     pushCommentary(buildNewLotCommentary(state.currentPlayer, isTarget));
+    announceNewLot(state.currentPlayer);
     if (isTarget) {
       showToast(`⭐ Watchlist Target LIVE: ${state.currentPlayer.name}!`, 'warn');
       playTone(840, 0.12, 'triangle');
@@ -128,9 +142,11 @@ function applyServerState(serverState) {
   }
   if (state.phase === 'rtm' && prevPhase !== 'rtm' && state.rtmOffer) {
     pushCommentary(buildRtmOfferCommentary(state.rtmOffer));
+    announceRtmOffer(state.rtmOffer);
   }
   if (state.phase === 'between' && prevPhase !== 'between' && state.lastOutcome) {
     pushCommentary(buildOutcomeCommentary(state.lastOutcome, prevPlayer));
+    announceOutcome(state.lastOutcome);
     if (state.lastOutcome.type === 'SOLD' || state.lastOutcome.type === 'RTM') {
       playGavelSound();
     }
@@ -277,6 +293,7 @@ function connectToLiveServer(roomCode, action = 'create') {
       if (!trade) return;
       state.seasonSimulation = null;
       pushCommentary(buildTradeCommentary(trade));
+      announceTrade(trade);
       showToast(`🔄 Trade done: ${trade.fromTeamId} (${trade.offerPlayerName}) ↔ ${trade.toTeamId} (${trade.requestPlayerName})`, 'success');
       playTone(820, 0.14, 'triangle');
       render();
@@ -306,6 +323,15 @@ function startLiveDisplayTicker() {
     const left = Math.max(0, Math.ceil((state.deadlineMs - nowServerMs) / 1000));
     if (left !== state.secondsLeft) {
       state.secondsLeft = left;
+      if (state.phase === 'live' && state.currentPlayer) {
+        announceCountdown({
+          phase: state.phase,
+          playerId: state.currentPlayer.id,
+          currentBid: state.currentBid,
+          highestBidderId: state.highestBidderId,
+          secondsLeft: left
+        });
+      }
       render(true);
     }
   }, 250);
@@ -908,7 +934,7 @@ function attachListeners() {
       const qCode = String(state.roomCode || '').toUpperCase();
       if (qCode) setCookie(`ipl_quit_${qCode}`, '1', 12);
       deleteCookie('ipl_last_room');
-      cleanupVoice(true);
+      cleanupVoice(true); stopAnnouncer();
       setVoiceTeamId(null);
       if (isConnected()) {
         sendAction({ type: 'QUIT_ROOM' });
@@ -973,7 +999,45 @@ function attachListeners() {
     }
   }
 
-  // Header Utilities
+  // Smart AI Franchises Toggle (Lobby)
+  const aiBotsToggle = document.getElementById('aiBotsToggle');
+  if (aiBotsToggle) {
+    aiBotsToggle.addEventListener('change', (e) => {
+      const enabled = Boolean(e.target.checked);
+      state.aiEnabled = enabled;
+      if (isConnected()) {
+        sendAction({ type: 'CONFIGURE_LOBBY', aiEnabled: enabled });
+      }
+      showToast(enabled ? '🤖 Smart AI Franchise Managers enabled!' : 'AI Franchise Managers turned OFF.', 'info');
+      render();
+    });
+  }
+
+  // Header Utilities: Voice Announcer & Sound
+  const syncAnnouncerBtn = () => {
+    const btn = document.getElementById('announcerToggleBtn');
+    if (!btn) return;
+    const on = isAnnouncerEnabled();
+    btn.textContent = `Voice: ${on ? 'ON' : 'OFF'}`;
+    btn.className = on
+      ? 'px-2 sm:px-2.5 py-1.5 text-[10px] sm:text-[11px] font-mono-num font-bold uppercase bg-[#071d12] hover:bg-[#0d3320] border border-[#22c55e]/70 text-[#86efac] transition'
+      : 'px-2 sm:px-2.5 py-1.5 text-[10px] sm:text-[11px] font-mono-num font-semibold uppercase bg-[#101522] hover:bg-[#182034] border border-[#253047] text-neutral-300 transition';
+  };
+  syncAnnouncerBtn();
+
+  const announcerBtn = document.getElementById('announcerToggleBtn');
+  if (announcerBtn) {
+    announcerBtn.addEventListener('click', () => {
+      const res = toggleAnnouncer();
+      if (!res.supported) {
+        showToast('Speech synthesis is not supported on this browser.', 'warn');
+        return;
+      }
+      syncAnnouncerBtn();
+      showToast(res.enabled ? '🔊 Live Auctioneer Voice ON (auto-mutes if your Mic is ON).' : 'Auctioneer Voice turned OFF.', 'info');
+    });
+  }
+
   document.getElementById('soundToggleBtn').addEventListener('click', () => {
     soundEnabled = !soundEnabled;
     document.getElementById('soundToggleBtn').textContent = `Sound: ${soundEnabled ? 'ON' : 'OFF'}`;
@@ -986,6 +1050,7 @@ window.addEventListener('DOMContentLoaded', async () => {
   const initialSearch = window.location.search || '';
   registerCallbacks({ renderFn: render, toastFn: showToast, soundFn: playTone });
   initVoice({ sendFn: sendAction, toastFn: showToast, uiChangeFn: () => renderVoiceControls(getVoiceState()) });
+  initAnnouncer({ isMicOnFn: () => Boolean(getVoiceState().micOn) });
   try {
     const data = await loadInitialData();
     loadedFranchises = data.franchises;

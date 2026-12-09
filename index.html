@@ -32,6 +32,9 @@
         <button id="supportMeBtn" class="px-2.5 sm:px-3 py-1.5 text-[10px] sm:text-[11px] font-mono-num font-extrabold uppercase tracking-wider bg-[#facc15] hover:bg-[#fde047] text-[#07090f] transition">
           Support ♥
         </button>
+        <button id="announcerToggleBtn" type="button" title="Live IPL Auctioneer Voice (Auto-mutes when Mic is ON)" class="px-2 sm:px-2.5 py-1.5 text-[10px] sm:text-[11px] font-mono-num font-semibold uppercase bg-[#101522] hover:bg-[#182034] border border-[#253047] text-neutral-300 transition">
+          Voice: OFF
+        </button>
         <button id="soundToggleBtn" class="px-2 sm:px-2.5 py-1.5 text-[10px] sm:text-[11px] font-mono-num font-semibold uppercase bg-[#101522] hover:bg-[#182034] border border-[#253047] text-neutral-300 transition">
           Sound: ON
         </button>
@@ -202,6 +205,18 @@
               <span class="absolute right-3 top-1/2 -translate-y-1/2 text-[10px] font-mono-num text-neutral-500">CR</span>
             </div>
           </div>
+        </div>
+
+        <!-- Smart AI Franchises Toggle (Host in Live Room / Solo Mode) -->
+        <div id="hostAiWrap" class="bg-[#07090f] border border-[#1d2536] px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+          <div class="min-w-0">
+            <div class="font-mono-num text-[11px] font-extrabold uppercase tracking-wider text-[#22c55e]">🤖 SMART AI FRANCHISE MANAGERS</div>
+            <p class="text-[11px] text-neutral-400 mt-0.5">Auto-fill unclaimed franchises with smart AI bidders (role-need, T20 rating, overseas &amp; purse-reserve aware).</p>
+          </div>
+          <label class="inline-flex items-center gap-2.5 cursor-pointer select-none shrink-0 font-mono-num text-xs font-bold">
+            <input id="aiBotsToggle" type="checkbox" checked class="w-4 h-4 accent-[#22c55e] cursor-pointer" />
+            <span id="aiBotsStatusLabel" class="text-[#22c55e]">AI ON</span>
+          </label>
         </div>
 
         <!-- Mode 3: Per-Team Purse Editor -->

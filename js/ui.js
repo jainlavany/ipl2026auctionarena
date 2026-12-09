@@ -268,6 +268,20 @@ function renderLobby() {
 
   if (hostModeWrap) hostModeWrap.classList.toggle('hidden', isGuest);
   if (hostTimerWrap) hostTimerWrap.classList.toggle('hidden', isGuest);
+  const hostAiWrap = document.getElementById('hostAiWrap');
+  const aiToggle = document.getElementById('aiBotsToggle');
+  const aiLabel = document.getElementById('aiBotsStatusLabel');
+  if (hostAiWrap) {
+    hostAiWrap.classList.toggle('hidden', isGuest);
+    if (aiToggle) {
+      aiToggle.checked = Boolean(state.aiEnabled);
+      aiToggle.disabled = isGuest;
+    }
+    if (aiLabel) {
+      aiLabel.textContent = state.aiEnabled ? 'AI ON' : 'AI OFF';
+      aiLabel.className = state.aiEnabled ? 'text-[#22c55e]' : 'text-neutral-500';
+    }
+  }
   if (guestSummary) {
     guestSummary.classList.toggle('hidden', !isGuest);
     if (isGuest && guestSummaryText) {
@@ -275,7 +289,7 @@ function renderLobby() {
       const purseNote = state.mode === 'mini_2026'
         ? 'Official / Custom IPL 2026 Purses'
         : `Starting Purse: ${formatPrice(state.freshPurseLakhs)}`;
-      guestSummaryText.textContent = `${m.label} · ${purseNote} · Timer: ${state.bidTimerSeconds}s`;
+      guestSummaryText.textContent = `${m.label} · ${purseNote} · Timer: ${state.bidTimerSeconds}s · AI Bots: ${state.aiEnabled ? 'ON' : 'OFF'}`;
     }
   }
 
@@ -703,7 +717,7 @@ function renderFranchises() {
         <div class="min-w-0">
           <div class="flex items-center gap-1.5">
             <span class="font-bold text-xs ${isLeader ? 'text-[#facc15]' : 'text-white'}">${team.id}</span>
-            ${isMine ? `<span class="text-[9px] px-1 py-0.5 bg-[#22c55e]/20 text-[#22c55e] font-bold truncate">${escapeHtml(team.ownerName || 'YOU')}</span>` : ''}
+            ${isMine ? `<span class="text-[9px] px-1 py-0.5 bg-[#22c55e]/20 text-[#22c55e] font-bold truncate">${escapeHtml(team.ownerName || 'YOU')}</span>` : (state.aiEnabled && !(state.claimedTeams && state.claimedTeams[team.id]) ? `<span class="text-[9px] px-1 py-0.5 bg-sky-950/80 border border-sky-500/40 text-sky-300 font-bold">AI</span>` : '')}
             ${isLeader ? `<span class="text-[9px] text-[#facc15] font-bold">●</span>` : ''}
           </div>
           <div class="text-[10px] text-neutral-500 mt-0.5">
