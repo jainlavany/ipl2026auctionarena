@@ -1,9 +1,9 @@
 // =========================================================
 // Native WebRTC Mesh Voice Room (Optional Mic & Speaker)
-// - Uses existing Cloudflare Durable Object WebSocket for signaling
-// - Free Cloudflare + Google STUN servers (+ optional TURN from server)
-// - Explicit Perfect Negotiation rollback + ICE candidate queueing
-// - Mobile AudioContext unlock so iOS/Android never block remote audio
+// - Cloudflare Realtime TURN + STUN (1,000 GB/mo free tier)
+// - Public teamId routing (zero private clientId exposure)
+// - Mono Opus audio + Echo Cancellation + Auto Network Recovery
+// - Live Speaking Indicator Pill
 // =========================================================
 
 const DEFAULT_ICE_SERVERS = [
@@ -13,6 +13,7 @@ const DEFAULT_ICE_SERVERS = [
 ];
 
 let iceServers = DEFAULT_ICE_SERVERS;
+let hasTurnServers = false;
 let myTeamId = null;
 let sendSignalFn = null;
 let onToastFn = () => {};
@@ -24,8 +25,9 @@ let localStream = null;
 let latestPeers = [];
 let voiceAudioCtx = null;
 let notifiedConnected = false;
+let speakingPollTimer = null;
 
-// peerClientId -> { pc, audioEl, sourceNode, makingOffer, ignoreOffer, polite, pendingCandidates }
+// peerTeamId -> { pc, audioEl, analyser, dataArr, makingOffer, ignoreOffer, polite, pendingCandidates, iceRestarted, disconnectTimer }
 const peerMap = new Map();
 
 export function initVoice({ sendFn, toastFn, uiChangeFn }) {
@@ -35,8 +37,24 @@ export function initVoice({ sendFn, toastFn, uiChangeFn }) {
 }
 
 export function setVoiceIceServers(servers) {
-  if (Array.isArray(servers) && servers.length > 0) {
-    iceServers = servers;
+  if (!Array.isArray(servers) || servers.length === 0) return;
+  const nowHasTurn = servers.some((s) => {
+    const urls = Array.isArray(s.urls) ? s.urls : [s.urls];
+    return urls.some((u) => String(u || '').startsWith('turn'));
+  });
+  const upgradedToTurn = nowHasTurn && !hasTurnServers;
+  iceServers = servers;
+  hasTurnServers = nowHasTurn;
+
+  // If TURN credentials arrived after a peer was already created with STUN-only, recreate unconnected peers cleanly
+  if (upgradedToTurn && (micOn || speakerOn)) {
+    for (const [pid, entry] of Array.from(peerMap.entries())) {
+      const st = entry.pc.iceConnectionState;
+      if (st !== 'connected' && st !== 'completed') {
+        closePeer(pid);
+      }
+    }
+    syncConnectionsWithPeers();
   }
 }
 
@@ -64,6 +82,47 @@ function unlockMobileAudio() {
   } catch (_) {}
 }
 
+function updateSpeakingPill() {
+  const pill = document.getElementById('voiceSpeakingPill');
+  const txt = document.getElementById('voiceSpeakingText');
+  if (!pill || !txt) return;
+  if (!speakerOn || peerMap.size === 0) {
+    pill.classList.add('hidden');
+    return;
+  }
+  const activeSpeakers = [];
+  for (const [teamId, entry] of peerMap.entries()) {
+    if (!entry.analyser || !entry.dataArr) continue;
+    try {
+      entry.analyser.getByteFrequencyData(entry.dataArr);
+      let sum = 0;
+      for (let i = 0; i < entry.dataArr.length; i++) sum += entry.dataArr[i];
+      const avg = sum / entry.dataArr.length;
+      if (avg > 14) activeSpeakers.push(teamId);
+    } catch (_) {}
+  }
+  if (activeSpeakers.length > 0) {
+    txt.textContent = `${activeSpeakers.slice(0, 3).join(', ')} SPEAKING`;
+    pill.classList.remove('hidden');
+  } else {
+    pill.classList.add('hidden');
+  }
+}
+
+function ensureSpeakingPoller() {
+  if (speakingPollTimer) return;
+  speakingPollTimer = setInterval(updateSpeakingPill, 180);
+}
+
+function stopSpeakingPoller() {
+  if (speakingPollTimer) {
+    clearInterval(speakingPollTimer);
+    speakingPollTimer = null;
+  }
+  const pill = document.getElementById('voiceSpeakingPill');
+  if (pill) pill.classList.add('hidden');
+}
+
 function broadcastMyVoiceState() {
   if (sendSignalFn) {
     sendSignalFn({ type: 'VOICE_STATE', micOn, speakerOn });
@@ -79,9 +138,10 @@ function stopLocalMicStream() {
   }
 }
 
-function closePeer(peerClientId) {
-  const entry = peerMap.get(peerClientId);
+function closePeer(peerTeamId) {
+  const entry = peerMap.get(peerTeamId);
   if (!entry) return;
+  if (entry.disconnectTimer) clearTimeout(entry.disconnectTimer);
   try { entry.pc.close(); } catch (_) {}
   if (entry.sourceNode) {
     try { entry.sourceNode.disconnect(); } catch (_) {}
@@ -90,7 +150,8 @@ function closePeer(peerClientId) {
     try { entry.audioEl.srcObject = null; } catch (_) {}
     entry.audioEl.parentNode.removeChild(entry.audioEl);
   }
-  peerMap.delete(peerClientId);
+  peerMap.delete(peerTeamId);
+  if (peerMap.size === 0) stopSpeakingPoller();
 }
 
 export function cleanupVoice(notifyServer = true) {
@@ -98,6 +159,7 @@ export function cleanupVoice(notifyServer = true) {
   micOn = false;
   speakerOn = false;
   notifiedConnected = false;
+  stopSpeakingPoller();
   stopLocalMicStream();
   for (const pid of Array.from(peerMap.keys())) {
     closePeer(pid);
@@ -119,9 +181,10 @@ function applySpeakerMuteToAll() {
       }
     }
   }
+  updateSpeakingPill();
 }
 
-function ensureAudioElement(peerClientId) {
+function ensureAudioElement(peerTeamId) {
   let container = document.getElementById('voiceAudioContainer');
   if (!container) {
     container = document.createElement('div');
@@ -136,9 +199,27 @@ function ensureAudioElement(peerClientId) {
   el.setAttribute('autoplay', '');
   el.muted = !speakerOn;
   el.volume = speakerOn ? 1.0 : 0.0;
-  el.dataset.peerId = peerClientId;
+  el.dataset.peerId = peerTeamId;
   container.appendChild(el);
   return el;
+}
+
+function attachAnalyser(entry, stream) {
+  try {
+    unlockMobileAudio();
+    if (!voiceAudioCtx) return;
+    if (entry.sourceNode) {
+      try { entry.sourceNode.disconnect(); } catch (_) {}
+    }
+    const source = voiceAudioCtx.createMediaStreamSource(stream);
+    const analyser = voiceAudioCtx.createAnalyser();
+    analyser.fftSize = 64;
+    source.connect(analyser);
+    entry.sourceNode = source;
+    entry.analyser = analyser;
+    entry.dataArr = new Uint8Array(analyser.frequencyBinCount);
+    ensureSpeakingPoller();
+  } catch (_) {}
 }
 
 function attachLocalTrackToPeer(pc) {
@@ -179,11 +260,14 @@ function getOrCreatePeer(peerTeamId) {
     pc,
     audioEl,
     sourceNode: null,
+    analyser: null,
+    dataArr: null,
     makingOffer: false,
     ignoreOffer: false,
     polite,
     pendingCandidates: [],
-    iceRestarted: false
+    iceRestarted: false,
+    disconnectTimer: null
   };
   peerMap.set(peerTeamId, entry);
 
@@ -198,6 +282,7 @@ function getOrCreatePeer(peerTeamId) {
     entry.audioEl.srcObject = stream;
     entry.audioEl.muted = !speakerOn;
     entry.audioEl.volume = speakerOn ? 1.0 : 0.0;
+    attachAnalyser(entry, stream);
     if (speakerOn) {
       unlockMobileAudio();
       entry.audioEl.play().catch(() => {});
@@ -235,18 +320,32 @@ function getOrCreatePeer(peerTeamId) {
 
   pc.oniceconnectionstatechange = () => {
     const st = pc.iceConnectionState;
-    if ((st === 'connected' || st === 'completed') && !notifiedConnected) {
-      notifiedConnected = true;
+    if (entry.disconnectTimer) {
+      clearTimeout(entry.disconnectTimer);
+      entry.disconnectTimer = null;
+    }
+    if (st === 'connected' || st === 'completed') {
+      entry.iceRestarted = false;
       if (speakerOn) {
         entry.audioEl.play().catch(() => {});
       }
-      onToastFn('Live voice audio connected!', 'success');
+      if (!notifiedConnected) {
+        notifiedConnected = true;
+        onToastFn('Live voice audio connected!', 'success');
+      }
+    } else if (st === 'disconnected') {
+      // Auto-recover if user switches Wi-Fi <-> 4G/5G
+      entry.disconnectTimer = setTimeout(() => {
+        if (pc.iceConnectionState === 'disconnected') {
+          try { pc.restartIce(); } catch (_) {}
+        }
+      }, 3000);
     } else if (st === 'failed') {
       if (!entry.iceRestarted) {
         entry.iceRestarted = true;
         try { pc.restartIce(); } catch (_) {}
       } else {
-        onToastFn('Voice P2P blocked by mobile/Wi-Fi NAT. Free TURN relay needed for this network.', 'warn');
+        onToastFn('Voice connection blocked by network NAT. Configure Cloudflare TURN secrets to relay.', 'warn');
       }
     }
   };
@@ -289,6 +388,7 @@ export async function toggleMic(isLiveConnected) {
     try {
       localStream = await navigator.mediaDevices.getUserMedia({
         audio: {
+          channelCount: 1,
           echoCancellation: true,
           noiseSuppression: true,
           autoGainControl: true

@@ -21,7 +21,7 @@ export function disconnectRoom() {
   }
 }
 
-export function connectRoom({ workerBaseUrl, roomCode, action = 'create', onWelcome, onTeamAssigned, onRoomNotFound, onRoomAlreadyStarted, onQuitBlocked, onQuitConfirmed, onRoomEnded, onBidTick, onState, onChatMessage, onVoicePeers, onVoiceSignal, onError, onClose }) {
+export function connectRoom({ workerBaseUrl, roomCode, action = 'create', onWelcome, onTeamAssigned, onRoomNotFound, onRoomAlreadyStarted, onQuitBlocked, onQuitConfirmed, onRoomEnded, onBidTick, onState, onChatMessage, onVoiceConfig, onVoicePeers, onVoiceSignal, onError, onClose }) {
   disconnectRoom();
 
   const cleanedBase = String(workerBaseUrl || '').trim().replace(/\/+$/, '');
@@ -59,6 +59,7 @@ export function connectRoom({ workerBaseUrl, roomCode, action = 'create', onWelc
       else if (msg.type === 'BID_TICK') onBidTick?.(msg.tick);
       else if (msg.type === 'STATE') onState?.(msg.state);
       else if (msg.type === 'CHAT_MESSAGE') onChatMessage?.(msg.message);
+      else if (msg.type === 'VOICE_CONFIG') onVoiceConfig?.(msg.iceServers);
       else if (msg.type === 'VOICE_PEERS') onVoicePeers?.(msg.peers);
       else if (msg.type === 'VOICE_SIGNAL') onVoiceSignal?.(msg);
       else if (msg.type === 'ROOM_NOT_FOUND') onRoomNotFound?.(msg.message || 'Room not found.');

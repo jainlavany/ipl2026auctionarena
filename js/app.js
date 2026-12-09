@@ -17,7 +17,7 @@ import {
 import { clampCustomPurseLakhs, MAX_CUSTOM_PURSE_CR, MIN_CUSTOM_PURSE_CR } from './rules.js';
 import { connectRoom, disconnectRoom, isConnected, sendAction } from './network.js';
 import { openSquadModal, render, renderChatWidget, renderVoiceControls, showChatPopup, showToast } from './ui.js';
-import { cleanupVoice, getVoiceState, handleVoicePeersUpdate, handleVoiceSignal, initVoice, setVoiceTeamId, toggleMic, toggleSpeaker } from './voice.js';
+import { cleanupVoice, getVoiceState, handleVoicePeersUpdate, handleVoiceSignal, initVoice, setVoiceIceServers, setVoiceTeamId, toggleMic, toggleSpeaker } from './voice.js';
 
 let soundEnabled = true;
 let audioCtx = null;
@@ -218,6 +218,7 @@ function connectToLiveServer(roomCode, action = 'create') {
       }
       renderChatWidget();
     },
+    onVoiceConfig: (servers) => setVoiceIceServers(servers),
     onVoicePeers: (peers) => handleVoicePeersUpdate(peers),
     onVoiceSignal: (payload) => handleVoiceSignal(payload),
     onError: (message) => showToast(message, 'warn'),
@@ -524,6 +525,32 @@ function attachListeners() {
     render();
   });
 
+  // Playing XI & Head-to-Head Comparator Listeners
+  const xiPills = document.getElementById('xiTeamPills');
+  if (xiPills) {
+    xiPills.addEventListener('click', (e) => {
+      const btn = e.target.closest('[data-xi-team]');
+      if (btn) {
+        state.ratingsXiTeamId = btn.dataset.xiTeam;
+        render();
+      }
+    });
+  }
+  const cmpA = document.getElementById('compareSelectA');
+  const cmpB = document.getElementById('compareSelectB');
+  if (cmpA) {
+    cmpA.addEventListener('change', (e) => {
+      state.compareTeamA = e.target.value;
+      render();
+    });
+  }
+  if (cmpB) {
+    cmpB.addEventListener('change', (e) => {
+      state.compareTeamB = e.target.value;
+      render();
+    });
+  }
+
   // Bidding & Squad Inspection
   document.getElementById('bidButtonsGrid').addEventListener('click', (e) => {
     const btn = e.target.closest('[data-bid-team]');
@@ -734,6 +761,34 @@ function attachListeners() {
       }
     }
   });
+
+  // PWA Install Prompt & Service Worker
+  let deferredInstallPrompt = null;
+  const installPwaBtn = document.getElementById('installPwaBtn');
+  if (!window.__INLINE_DATA__) {
+    if ('serviceWorker' in navigator && window.location.protocol.startsWith('http')) {
+      navigator.serviceWorker.register('./sw.js').catch(() => {});
+    }
+    window.addEventListener('beforeinstallprompt', (e) => {
+      e.preventDefault();
+      deferredInstallPrompt = e;
+      if (installPwaBtn) installPwaBtn.classList.remove('hidden');
+    });
+    window.addEventListener('appinstalled', () => {
+      deferredInstallPrompt = null;
+      if (installPwaBtn) installPwaBtn.classList.add('hidden');
+      showToast('IPL26 Auction Arena installed on your device!', 'success');
+    });
+    if (installPwaBtn) {
+      installPwaBtn.addEventListener('click', async () => {
+        if (!deferredInstallPrompt) return;
+        deferredInstallPrompt.prompt();
+        try { await deferredInstallPrompt.userChoice; } catch (_) {}
+        deferredInstallPrompt = null;
+        installPwaBtn.classList.add('hidden');
+      });
+    }
+  }
 
   // Header Utilities
   document.getElementById('soundToggleBtn').addEventListener('click', () => {

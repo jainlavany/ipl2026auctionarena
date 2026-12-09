@@ -32,6 +32,8 @@ export class AuctionRoom {
     this.chatHistory = []; // In-memory ring buffer (max 50 messages, zero DO storage cost)
     this.voicePeers = new Map(); // teamId -> { teamId, ownerName, micOn, speakerOn } (never exposes private clientId)
     this.voiceRateMap = new Map(); // Separate burst bucket for WebRTC ICE/SDP signaling
+    this.cachedIceServers = null;
+    this.cachedIceExpiresAt = 0;
     // Zero-wake hibernation keepalive: Cloudflare edge replies PONG without waking this DO!
     if (typeof this.ctx.setWebSocketAutoResponse === 'function' && typeof WebSocketRequestResponsePair !== 'undefined') {
       this.ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair('PING', 'PONG'));
@@ -774,6 +776,59 @@ export class AuctionRoom {
     }
   }
 
+  async getTurnIceServers() {
+    const fallback = [
+      { urls: 'stun:stun.cloudflare.com:3478' },
+      { urls: 'stun:stun.l.google.com:19302' },
+      { urls: 'stun:stun1.l.google.com:19302' }
+    ];
+    // Option A: Card-free ExpressTURN (1,000 GB/mo free, no credit card required)
+    if (this.env.EXPRESSTURN_USERNAME && this.env.EXPRESSTURN_PASSWORD) {
+      return [
+        ...fallback,
+        {
+          urls: [
+            'turn:free.expressturn.com:3478?transport=udp',
+            'turn:free.expressturn.com:3478?transport=tcp'
+          ],
+          username: this.env.EXPRESSTURN_USERNAME,
+          credential: this.env.EXPRESSTURN_PASSWORD
+        }
+      ];
+    }
+    // Option B: Cloudflare Realtime TURN
+    if (!this.env.TURN_KEY_ID || !this.env.TURN_KEY_API_TOKEN) return fallback;
+    const now = Date.now();
+    if (this.cachedIceServers && now < this.cachedIceExpiresAt) {
+      return this.cachedIceServers;
+    }
+    try {
+      const res = await fetch(
+        `https://rtc.live.cloudflare.com/v1/turn/keys/${this.env.TURN_KEY_ID}/credentials/generate-ice-servers`,
+        {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${this.env.TURN_KEY_API_TOKEN}`,
+            'Content-Type': 'application/json'
+          },
+          body: JSON.stringify({ ttl: 14400 })
+        }
+      );
+      if (res.ok) {
+        const data = await res.json();
+        const servers = Array.isArray(data?.iceServers)
+          ? data.iceServers
+          : (data?.iceServers ? [data.iceServers] : null);
+        if (servers && servers.length > 0) {
+          this.cachedIceServers = servers;
+          this.cachedIceExpiresAt = now + 2 * 60 * 60 * 1000;
+          return servers;
+        }
+      }
+    } catch (_) {}
+    return fallback;
+  }
+
   async handleVoiceState(ws, meta, { micOn, speakerOn }) {
     if (!this.state || this.state.phase === 'lobby') return;
     if (!meta.teamId || !meta.clientId) return;
@@ -790,6 +845,8 @@ export class AuctionRoom {
         micOn: mic,
         speakerOn: speaker
       });
+      const iceServers = await this.getTurnIceServers();
+      try { ws.send(JSON.stringify({ type: 'VOICE_CONFIG', iceServers })); } catch {}
     }
     this.broadcastVoicePeers();
   }

@@ -135,3 +135,121 @@ export function rateAllTeams(teams) {
     .sort((a, b) => b.totalScore - a.totalScore)
     .map((entry, idx) => ({ ...entry, rank: idx + 1 }));
 }
+
+const ROLE_ORDER = { BAT: 1, WK: 2, AR: 3, BOWL: 4 };
+
+export function buildBestPlayingXI(team) {
+  const squad = (team?.squad || []).map((item) => {
+    const { value: rating, baseline } = getPlayerRating(item.player);
+    return {
+      player: item.player,
+      price: item.price,
+      acquisition: item.acquisition,
+      rating,
+      baseline,
+      role: item.player?.role || 'BAT',
+      overseas: Boolean(item.player?.overseas)
+    };
+  });
+
+  const sorted = [...squad].sort((a, b) => b.rating - a.rating);
+  const picked = [];
+  const pickedIds = new Set();
+  let osUsed = 0;
+
+  const tryPick = (predicate) => {
+    const candidate = sorted.find(
+      (item) =>
+        !pickedIds.has(item.player.id) &&
+        (!item.overseas || osUsed < 4) &&
+        predicate(item)
+    );
+    if (!candidate) return false;
+    picked.push(candidate);
+    pickedIds.add(candidate.player.id);
+    if (candidate.overseas) osUsed += 1;
+    return true;
+  };
+
+  // 1. Mandatory 1 Wicketkeeper
+  tryPick((p) => p.role === 'WK');
+
+  // 2. Core Bowling Attack (target 3 specialist BOWL + 2 AR/BOWL = 5 bowling options)
+  for (let i = 0; i < 3; i++) tryPick((p) => p.role === 'BOWL');
+  for (let i = 0; i < 2; i++) tryPick((p) => p.role === 'AR');
+
+  // 3. Top-order Batters (target at least 3 BAT/WK)
+  while (picked.filter((p) => p.role === 'BAT' || p.role === 'WK').length < 4 && picked.length < 11) {
+    if (!tryPick((p) => p.role === 'BAT' || p.role === 'WK')) break;
+  }
+
+  // 4. Ensure at least 5 bowling options (BOWL + AR) if available
+  while (picked.filter((p) => p.role === 'BOWL' || p.role === 'AR').length < 5 && picked.length < 11) {
+    if (!tryPick((p) => p.role === 'BOWL' || p.role === 'AR')) break;
+  }
+
+  // 5. Fill remaining slots up to 11 with highest-rated eligible players (max 4 overseas)
+  while (picked.length < 11) {
+    if (!tryPick(() => true)) break;
+  }
+
+  // Realistic batting order: BAT -> WK -> AR -> BOWL (highest rating first within role)
+  const xi = [...picked].sort((a, b) => {
+    const ra = ROLE_ORDER[a.role] || 5;
+    const rb = ROLE_ORDER[b.role] || 5;
+    if (ra !== rb) return ra - rb;
+    return b.rating - a.rating;
+  });
+
+  // Impact Player: highest-rated bench player (if XI already has 4 OS, prefer Indian Impact Sub per IPL rules)
+  const bench = sorted.filter((p) => !pickedIds.has(p.player.id));
+  const impactSub =
+    (osUsed >= 4 ? bench.find((p) => !p.overseas) : bench[0]) ||
+    bench[0] ||
+    null;
+
+  const avgOf = (arr) => (arr.length > 0 ? Number((arr.reduce((s, p) => s + p.rating, 0) / arr.length).toFixed(1)) : 0);
+  const batters = xi.filter((p) => p.role === 'BAT' || p.role === 'WK' || p.role === 'AR');
+  const bowlers = xi.filter((p) => p.role === 'BOWL' || p.role === 'AR');
+  const allRounders = xi.filter((p) => p.role === 'AR');
+
+  return {
+    teamId: team?.id || '',
+    teamName: team?.name || '',
+    color: team?.color || '#facc15',
+    xi,
+    impactSub,
+    overseasCount: osUsed,
+    bowlingOptions: bowlers.length,
+    hasWk: xi.some((p) => p.role === 'WK'),
+    xiAvgRating: avgOf(xi),
+    battingStrength: avgOf(batters),
+    bowlingStrength: avgOf(bowlers),
+    allRounderStrength: avgOf(allRounders)
+  };
+}
+
+export function compareTwoTeams(teamA, teamB) {
+  const rateA = rateTeam(teamA);
+  const rateB = rateTeam(teamB);
+  const xiA = buildBestPlayingXI(teamA);
+  const xiB = buildBestPlayingXI(teamB);
+
+  const metrics = [
+    { label: 'OVERALL TEAM SCORE', a: rateA.totalScore, b: rateB.totalScore, suffix: ' PTS' },
+    { label: 'PLAYING XI AVG RATING', a: xiA.xiAvgRating, b: xiB.xiAvgRating, suffix: '/100' },
+    { label: 'BATTING STRENGTH', a: xiA.battingStrength, b: xiB.battingStrength, suffix: '/100' },
+    { label: 'BOWLING STRENGTH', a: xiA.bowlingStrength, b: xiB.bowlingStrength, suffix: '/100' },
+    { label: 'ALL-ROUNDER DEPTH', a: xiA.allRounderStrength, b: xiB.allRounderStrength, suffix: '/100' },
+    { label: 'VALUE-FOR-MONEY BONUS', a: rateA.valueForMoneyBonus, b: rateB.valueForMoneyBonus, suffix: ' PTS' }
+  ];
+
+  let winsA = 0;
+  let winsB = 0;
+  for (const m of metrics) {
+    if (m.a > m.b) winsA += 1;
+    else if (m.b > m.a) winsB += 1;
+  }
+
+  return { rateA, rateB, xiA, xiB, metrics, winsA, winsB };
+}

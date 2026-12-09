@@ -99,6 +99,9 @@ export function createInitialState(franchisesData, playersData) {
     poolFilterSearch: '',
     retainedFilterTeam: 'ALL',
     mySquadFilter: 'ALL',
+    ratingsXiTeamId: null,
+    compareTeamA: null,
+    compareTeamB: null,
     retentionSelectedTeamId: 'CSK',
     preRetentionPicks: Object.fromEntries(franchisesData.map((f) => [f.id, []])), // franchiseId -> playerIds[]
     teams: franchisesData.map((f) => ({

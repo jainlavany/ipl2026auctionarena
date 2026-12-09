@@ -21,7 +21,7 @@ import {
   validateBid
 } from './rules.js';
 import { MODE_META, state } from './state.js';
-import { rateAllTeams, rateTeam } from './rating.js';
+import { buildBestPlayingXI, compareTwoTeams, rateAllTeams, rateTeam } from './rating.js';
 
 let toastTimer = null;
 
@@ -942,6 +942,155 @@ function renderRatingsTab() {
       </div>
     </div>
   `).join('');
+
+  renderBestPlayingXI(ranked);
+  renderHeadToHead(ranked);
+}
+
+function renderBestPlayingXI(ranked) {
+  const pillsEl = document.getElementById('xiTeamPills');
+  const metaEl = document.getElementById('xiSummaryMeta');
+  const gridEl = document.getElementById('xiLineupGrid');
+  const impactEl = document.getElementById('xiImpactCard');
+  if (!pillsEl || !gridEl) return;
+
+  const selectedId = state.ratingsXiTeamId || state.myTeamId || ranked[0]?.teamId || 'CSK';
+  state.ratingsXiTeamId = selectedId;
+
+  pillsEl.innerHTML = state.teams.map((t) => {
+    const active = t.id === selectedId;
+    return `
+      <button
+        type="button"
+        data-xi-team="${t.id}"
+        style="border-left: 3px solid ${t.color}"
+        class="px-2.5 py-1 text-[11px] font-mono-num font-bold border transition ${
+          active
+            ? 'border-[#facc15] bg-[#131a2b] text-[#facc15]'
+            : 'border-[#1d2536] bg-[#07090f] text-neutral-400 hover:text-white'
+        }"
+      >${t.id}</button>
+    `;
+  }).join('');
+
+  const team = state.teams.find((t) => t.id === selectedId) || state.teams[0];
+  if (!team) return;
+  const res = buildBestPlayingXI(team);
+
+  if (metaEl) {
+    metaEl.textContent = res.xi.length > 0
+      ? `XI AVG ${res.xiAvgRating}/100 · OS ${res.overseasCount}/4 · BOWLERS ${res.bowlingOptions}`
+      : 'NO PLAYERS IN SQUAD YET';
+  }
+
+  if (res.xi.length === 0) {
+    gridEl.innerHTML = `<div class="sm:col-span-2 lg:col-span-3 py-6 text-center font-mono-num text-xs text-neutral-500">NO PLAYERS IN ${escapeHtml(team.id)} SQUAD YET</div>`;
+    if (impactEl) impactEl.innerHTML = '';
+    return;
+  }
+
+  gridEl.innerHTML = res.xi.map((item, idx) => `
+    <div class="bg-[#07090f] border border-[#1d2536] px-3 py-2.5 flex items-center justify-between gap-2" style="border-left: 3px solid ${res.color}">
+      <div class="min-w-0">
+        <div class="flex items-center gap-1.5">
+          <span class="font-mono-num text-[10px] font-extrabold text-neutral-500">#${idx + 1}</span>
+          <span class="text-xs font-bold text-white truncate">${escapeHtml(item.player.name)}</span>
+          ${item.overseas ? '<span class="font-mono-num text-[9px] px-1 py-0.5 bg-purple-950 text-purple-300 font-bold">OS</span>' : ''}
+        </div>
+        <div class="font-mono-num text-[10px] text-neutral-400 mt-0.5">
+          <span class="text-[#facc15] font-bold">${item.role}</span> · ${escapeHtml(item.player.country)} · ${formatPrice(item.price)}
+        </div>
+      </div>
+      <div class="text-right shrink-0 font-mono-num">
+        <div class="text-xs font-extrabold text-[#22c55e]">${item.rating}</div>
+        <div class="text-[9px] text-neutral-500">RTG</div>
+      </div>
+    </div>
+  `).join('');
+
+  if (impactEl) {
+    impactEl.innerHTML = res.impactSub
+      ? `
+        <div class="bg-[#071d12] border border-[#22c55e]/50 px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 font-mono-num">
+          <div class="flex items-center gap-2 min-w-0">
+            <span class="px-2 py-0.5 text-[10px] font-extrabold bg-[#22c55e] text-[#05140a]">⚡ IMPACT SUB</span>
+            <span class="font-sans text-xs font-bold text-white truncate">${escapeHtml(res.impactSub.player.name)}</span>
+            <span class="text-[10px] text-neutral-400">${res.impactSub.role} · ${escapeHtml(res.impactSub.player.country)}${res.impactSub.overseas ? ' [OS]' : ''}</span>
+          </div>
+          <div class="text-xs font-extrabold text-[#facc15]">RTG ${res.impactSub.rating} · ${formatPrice(res.impactSub.price)}</div>
+        </div>
+      `
+      : '';
+  }
+}
+
+function renderHeadToHead(ranked) {
+  const selA = document.getElementById('compareSelectA');
+  const selB = document.getElementById('compareSelectB');
+  const body = document.getElementById('compareResultBody');
+  if (!selA || !selB || !body || state.teams.length < 2) return;
+
+  const defaultA = state.compareTeamA || state.myTeamId || ranked[0]?.teamId || state.teams[0].id;
+  let defaultB = state.compareTeamB || ranked.find((r) => r.teamId !== defaultA)?.teamId || state.teams[1].id;
+  if (defaultB === defaultA) defaultB = state.teams.find((t) => t.id !== defaultA)?.id || defaultA;
+  state.compareTeamA = defaultA;
+  state.compareTeamB = defaultB;
+
+  const optionsHtml = (selected) =>
+    state.teams.map((t) => `<option value="${t.id}" ${t.id === selected ? 'selected' : ''}>${t.id}</option>`).join('');
+  selA.innerHTML = optionsHtml(defaultA);
+  selB.innerHTML = optionsHtml(defaultB);
+
+  const teamA = state.teams.find((t) => t.id === defaultA);
+  const teamB = state.teams.find((t) => t.id === defaultB);
+  if (!teamA || !teamB) return;
+
+  const cmp = compareTwoTeams(teamA, teamB);
+  const verdict =
+    cmp.rateA.totalScore > cmp.rateB.totalScore
+      ? `${teamA.id} LEADS OVERALL BY ${(cmp.rateA.totalScore - cmp.rateB.totalScore).toFixed(1)} PTS (${cmp.winsA}-${cmp.winsB} CATEGORIES)`
+      : cmp.rateB.totalScore > cmp.rateA.totalScore
+        ? `${teamB.id} LEADS OVERALL BY ${(cmp.rateB.totalScore - cmp.rateA.totalScore).toFixed(1)} PTS (${cmp.winsB}-${cmp.winsA} CATEGORIES)`
+        : `DEAD EVEN MATCHUP (${cmp.winsA}-${cmp.winsB} CATEGORIES)`;
+
+  body.innerHTML = `
+    <div class="grid grid-cols-2 gap-2 font-mono-num text-xs">
+      <div class="bg-[#07090f] border border-[#1d2536] p-3" style="border-top: 3px solid ${teamA.color}">
+        <div class="font-display text-xl text-white uppercase">${teamA.id}</div>
+        <div class="text-[10px] text-neutral-400">SQ ${cmp.rateA.squadSize}/25 · OS ${cmp.rateA.overseasCount} · PURSE ${formatPrice(cmp.rateA.purseLeft)}</div>
+      </div>
+      <div class="bg-[#07090f] border border-[#1d2536] p-3 text-right" style="border-top: 3px solid ${teamB.color}">
+        <div class="font-display text-xl text-white uppercase">${teamB.id}</div>
+        <div class="text-[10px] text-neutral-400">SQ ${cmp.rateB.squadSize}/25 · OS ${cmp.rateB.overseasCount} · PURSE ${formatPrice(cmp.rateB.purseLeft)}</div>
+      </div>
+    </div>
+
+    <div class="divide-y divide-[#161d2c] border border-[#1d2536] bg-[#07090f] font-mono-num text-xs">
+      ${cmp.metrics.map((m) => {
+        const aWins = m.a > m.b;
+        const bWins = m.b > m.a;
+        const total = Math.max(1, m.a + m.b);
+        const pctA = Math.round((m.a / total) * 100);
+        return `
+          <div class="px-3 py-2.5 space-y-1.5">
+            <div class="flex items-center justify-between gap-2">
+              <span class="font-extrabold ${aWins ? 'text-[#22c55e]' : 'text-neutral-300'}">${m.a}${m.suffix}</span>
+              <span class="text-[10px] text-neutral-500 uppercase tracking-wider text-center">${m.label}</span>
+              <span class="font-extrabold ${bWins ? 'text-[#22c55e]' : 'text-neutral-300'}">${m.b}${m.suffix}</span>
+            </div>
+            <div class="w-full h-1.5 bg-[#161d2c] flex overflow-hidden">
+              <div style="width:${pctA}%;background:${teamA.color}" class="h-full"></div>
+              <div style="width:${100 - pctA}%;background:${teamB.color}" class="h-full"></div>
+            </div>
+          </div>
+        `;
+      }).join('')}
+    </div>
+
+    <div class="bg-[#101522] border border-[#facc15]/40 px-3.5 py-2.5 text-center font-mono-num text-[11px] font-extrabold text-[#facc15] uppercase tracking-wider">
+      ${verdict}
+    </div>
+  `;
 }
 
 function renderMySquadTab() {
