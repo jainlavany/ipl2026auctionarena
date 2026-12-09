@@ -1,0 +1,650 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>IPL 2026 Auction Terminal</title>
+  <script src="https://cdn.tailwindcss.com/3.4.17"></script>
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body class="min-h-screen flex flex-col">
+  <!-- Stadium Terminal Header (Mobile-First Responsive) -->
+  <header class="bg-[#0a0e17]/95 border-b border-[#1d2536] sticky top-0 z-30 backdrop-blur">
+    <div class="max-w-[1440px] mx-auto px-3 sm:px-4 flex flex-wrap items-center justify-between gap-x-3">
+      <div class="flex items-center gap-2 sm:gap-3 min-w-0 py-2.5">
+        <div class="font-display text-lg sm:text-2xl tracking-wider text-white leading-none shrink-0">
+          IPL<span class="text-[#facc15]">26</span> <span class="hidden sm:inline text-neutral-400 text-base">TERMINAL</span>
+        </div>
+        <span id="headerRoomBadge" class="hidden px-1.5 sm:px-2 py-0.5 text-[10px] sm:text-[11px] font-mono-num font-bold bg-[#131a2b] text-[#facc15] border border-[#2d3850] truncate max-w-[130px] sm:max-w-none"></span>
+      </div>
+
+      <!-- Permanent Utilities (Always visible on mobile & desktop) -->
+      <div class="flex items-center gap-1.5 sm:gap-2 shrink-0 py-2.5 lg:order-3">
+        <button id="supportMeBtn" class="px-2.5 sm:px-3 py-1.5 text-[10px] sm:text-[11px] font-mono-num font-extrabold uppercase tracking-wider bg-[#facc15] hover:bg-[#fde047] text-[#07090f] transition">
+          Support ♥
+        </button>
+        <button id="soundToggleBtn" class="px-2 sm:px-2.5 py-1.5 text-[10px] sm:text-[11px] font-mono-num font-semibold uppercase bg-[#101522] hover:bg-[#182034] border border-[#253047] text-neutral-300 transition">
+          Sound: ON
+        </button>
+        <button id="resetBtn" class="px-2 sm:px-2.5 py-1.5 text-[10px] sm:text-[11px] font-mono-num font-semibold uppercase bg-rose-950/50 hover:bg-rose-900/60 border border-rose-500/40 text-rose-300 transition">
+          New
+        </button>
+      </div>
+
+      <!-- Main Navigation Tabs (Horizontally scrollable row on mobile, inline on desktop) -->
+      <nav id="mainTabsNav" class="hidden w-full lg:w-auto lg:order-2 flex items-center gap-1 overflow-x-auto no-scrollbar border-t border-[#1d2536] lg:border-t-0 -mx-3 px-3 sm:mx-0 sm:px-0">
+        <button id="tabFloor" class="tab-btn shrink-0 px-3 py-2.5 text-[11px] sm:text-xs font-mono-num font-bold uppercase tracking-wider border-b-2 border-[#facc15] text-[#facc15]" data-tab="floor">Floor</button>
+        <button id="tabRetained" class="tab-btn shrink-0 px-3 py-2.5 text-[11px] sm:text-xs font-mono-num font-semibold uppercase tracking-wider border-b-2 border-transparent text-neutral-400 hover:text-white" data-tab="retained">Retained</button>
+        <button id="tabPool" class="tab-btn shrink-0 px-3 py-2.5 text-[11px] sm:text-xs font-mono-num font-semibold uppercase tracking-wider border-b-2 border-transparent text-neutral-400 hover:text-white" data-tab="pool">Pool (<span id="poolCount">0</span>)</button>
+        <button id="tabSold" class="tab-btn shrink-0 px-3 py-2.5 text-[11px] sm:text-xs font-mono-num font-semibold uppercase tracking-wider border-b-2 border-transparent text-neutral-400 hover:text-white" data-tab="sold">Sold (<span id="soldCount">0</span>)</button>
+        <button id="tabUnsold" class="tab-btn shrink-0 px-3 py-2.5 text-[11px] sm:text-xs font-mono-num font-semibold uppercase tracking-wider border-b-2 border-transparent text-neutral-400 hover:text-white" data-tab="unsold">Unsold (<span id="unsoldCount">0</span>)</button>
+        <button id="tabRatings" class="tab-btn shrink-0 px-3 py-2.5 text-[11px] sm:text-xs font-mono-num font-semibold uppercase tracking-wider border-b-2 border-transparent text-neutral-400 hover:text-white" data-tab="ratings">Ratings</button>
+      </nav>
+    </div>
+  </header>
+
+  <!-- Live Trading Ticker Tape (Visible during active auction) -->
+  <div id="liveTickerBar" class="hidden bg-[#0c101a] border-b border-[#1d2536] px-4 py-1.5 overflow-x-auto whitespace-nowrap font-mono-num text-[11px] text-neutral-400 flex items-center gap-6">
+    <span class="text-[#22c55e] font-bold">● LIVE FLOOR</span>
+    <div id="liveSoldTicker" class="flex items-center gap-6"></div>
+  </div>
+
+  <div id="toast" class="fixed top-16 right-4 z-50 hidden max-w-sm px-4 py-3 shadow-2xl border text-xs font-mono-num font-semibold"></div>
+
+  <main class="max-w-[1440px] w-full mx-auto px-2.5 sm:px-4 py-3 sm:py-5 flex-1">
+    <!-- 0. HOME SCREEN (Stadium Terminal Entry) -->
+    <section id="viewHome" class="max-w-4xl mx-auto py-8 space-y-8">
+      <div class="text-center space-y-3">
+        <div class="font-mono-num text-[11px] uppercase tracking-[0.22em] text-[#facc15] font-bold">
+          LIVE MULTIPLAYER AUCTION FLOOR · NO LOGIN REQUIRED
+        </div>
+        <h2 class="font-display text-5xl sm:text-7xl text-white uppercase leading-[0.95]">
+          IPL 2026 <span class="text-[#facc15]">AUCTION</span> ARENA
+        </h2>
+        <p class="font-mono-num text-xs text-neutral-400 max-w-xl mx-auto">
+          10 FRANCHISES · REAL-TIME BID ENGINE · AUTOMATED HAMMER · POST-AUCTION RATINGS
+        </p>
+      </div>
+
+      <!-- Rejoin Last Room Cookie Banner -->
+      <div id="rejoinRoomBanner" class="hidden term-panel border-l-4 border-l-[#22c55e] px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <span class="font-mono-num text-[10px] uppercase tracking-widest font-bold text-[#22c55e]">ACTIVE SESSION DETECTED</span>
+          <p id="rejoinRoomText" class="font-mono-num text-xs font-bold text-white mt-0.5"></p>
+        </div>
+        <div class="flex items-center gap-2">
+          <button id="rejoinRoomBtn" class="px-4 py-2 text-xs font-mono-num font-bold uppercase bg-[#22c55e] hover:bg-[#16a34a] text-[#05140a] transition">
+            Rejoin Room →
+          </button>
+          <button id="dismissRejoinBtn" class="px-3 py-2 text-xs font-mono-num font-semibold uppercase bg-[#101522] border border-[#253047] text-neutral-400 hover:text-white">
+            Dismiss
+          </button>
+        </div>
+      </div>
+
+      <div class="grid grid-cols-1 md:grid-cols-2 gap-px bg-[#1d2536] border border-[#1d2536]">
+        <!-- Create New Room -->
+        <div class="bg-[#0c101a] p-6 sm:p-8 flex flex-col justify-between gap-6">
+          <div>
+            <div class="flex items-center justify-between pb-3 mb-4 border-b border-[#1d2536]">
+              <h3 class="font-display text-3xl text-white uppercase">Create Room</h3>
+              <span class="font-mono-num text-[10px] font-bold px-2 py-0.5 bg-[#facc15]/15 text-[#facc15] border border-[#facc15]/40">HOST</span>
+            </div>
+            <p class="text-xs text-neutral-400 leading-relaxed">
+              Launch a live multiplayer auction desk, configure Mode 1/2/3 &amp; purses, and share the invite link. Once live, everyone competes equally.
+            </p>
+          </div>
+          <div class="space-y-3">
+            <input id="homeCreateNameInput" type="text" maxlength="24" placeholder="OWNER NAME (OPTIONAL)" class="w-full bg-[#07090f] border border-[#253047] focus:border-[#facc15] focus:outline-none px-3.5 py-2.5 text-xs font-mono-num text-white placeholder-neutral-600" />
+            <button id="homeCreateRoomBtn" class="stadium-bid-btn w-full py-3.5 text-xl">
+              LAUNCH NEW ROOM →
+            </button>
+          </div>
+        </div>
+
+        <!-- Join Existing Room -->
+        <div class="bg-[#0c101a] p-6 sm:p-8 flex flex-col justify-between gap-6">
+          <div>
+            <div class="flex items-center justify-between pb-3 mb-4 border-b border-[#1d2536]">
+              <h3 class="font-display text-3xl text-white uppercase">Join Floor</h3>
+              <span class="font-mono-num text-[10px] font-bold px-2 py-0.5 bg-[#22c55e]/15 text-[#22c55e] border border-[#22c55e]/40">LIVE</span>
+            </div>
+            <p class="text-xs text-neutral-400 leading-relaxed">
+              Enter your friend's room code to connect directly to their live auction terminal and claim your franchise.
+            </p>
+          </div>
+          <div class="space-y-3">
+            <input id="homeJoinCodeInput" type="text" maxlength="120" placeholder="ROOM CODE OR INVITE LINK" class="w-full bg-[#07090f] border border-[#253047] focus:border-[#22c55e] focus:outline-none px-3.5 py-2.5 text-xs font-mono-num uppercase tracking-widest text-white placeholder-neutral-600" />
+            <input id="homeJoinNameInput" type="text" maxlength="24" placeholder="OWNER NAME (OPTIONAL)" class="w-full bg-[#07090f] border border-[#253047] focus:border-[#22c55e] focus:outline-none px-3.5 py-2.5 text-xs font-mono-num text-white placeholder-neutral-600" />
+            <button id="homeJoinRoomBtn" class="w-full py-3.5 text-sm font-mono-num font-extrabold uppercase tracking-wider bg-[#22c55e] hover:bg-[#16a34a] text-[#05140a] transition">
+              CONNECT TO ROOM →
+            </button>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 1. ROOM LOBBY -->
+    <section id="viewLobby" class="hidden max-w-5xl mx-auto">
+      <div class="term-panel border-t-2 border-t-[#facc15] p-6 space-y-6">
+        <div class="flex flex-wrap items-start justify-between gap-4 pb-5 border-b border-[#1d2536]">
+          <div>
+            <div class="font-mono-num text-[10px] uppercase tracking-[0.18em] text-[#facc15] font-bold">PRE-AUCTION DESK · ROOM LOBBY</div>
+            <h2 class="font-display text-3xl text-white uppercase mt-1">Configure Your Auction Table</h2>
+            <p class="text-xs text-neutral-400 mt-1 max-w-xl">
+              Select mode, invite friends, and claim your franchise. Once live, zero host controls exist — the automated countdown runs the floor.
+            </p>
+          </div>
+          <div class="bg-[#07090f] border border-[#2d3850] px-4 py-3 text-center shrink-0 min-w-[180px]">
+            <div class="font-mono-num text-[10px] uppercase tracking-widest text-neutral-500">ROOM CODE</div>
+            <div id="lobbyRoomCode" class="text-xl font-mono-num font-extrabold text-[#facc15] tracking-widest mt-0.5">IPL26</div>
+            <button id="copyCodeBtn" class="mt-2 w-full px-3 py-1.5 text-[11px] font-mono-num font-bold uppercase bg-[#131a2b] hover:bg-[#1e2942] text-white border border-[#2d3850] transition">
+              Copy Invite Link
+            </button>
+          </div>
+        </div>
+
+        <!-- Guest Read-Only Room Summary -->
+        <div id="guestRoomSettingsSummary" class="hidden bg-[#101522] border-l-4 border-l-[#facc15] border border-[#253047] p-3.5 flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <span class="font-mono-num text-[10px] uppercase tracking-widest font-bold text-[#facc15]">ROOM CONFIG (SET BY CREATOR)</span>
+            <p id="guestRoomSettingsText" class="font-mono-num text-xs font-bold text-white mt-0.5"></p>
+          </div>
+          <span class="font-mono-num px-2.5 py-1 text-[10px] font-bold uppercase bg-[#facc15]/15 text-[#facc15] border border-[#facc15]/40">STANDBY</span>
+        </div>
+
+        <!-- Select Game Mode (Host Only) -->
+        <div id="hostModeWrap">
+          <label class="block font-mono-num text-[10px] uppercase tracking-widest font-bold text-neutral-400 mb-2">AUCTION FORMAT</label>
+          <div id="lobbyModeGrid" class="grid grid-cols-1 md:grid-cols-3 gap-2.5"></div>
+        </div>
+
+        <!-- Settings Row -->
+        <div class="grid grid-cols-1 sm:grid-cols-3 gap-4">
+          <div>
+            <label for="ownerNameInput" class="block font-mono-num text-[10px] uppercase tracking-widest font-bold text-neutral-400 mb-1.5">OWNER NAME (OPTIONAL)</label>
+            <input id="ownerNameInput" type="text" maxlength="24" placeholder="e.g. Rahul" class="w-full bg-[#07090f] border border-[#253047] focus:border-[#facc15] focus:outline-none px-3 py-2 text-xs font-mono-num text-white placeholder-neutral-600" />
+          </div>
+          <div id="hostTimerWrap">
+            <label for="timerSecondsSelect" class="block font-mono-num text-[10px] uppercase tracking-widest font-bold text-neutral-400 mb-1.5">HAMMER COUNTDOWN</label>
+            <select id="timerSecondsSelect" class="w-full bg-[#07090f] border border-[#253047] focus:border-[#facc15] focus:outline-none px-3 py-2 text-xs font-mono-num text-white">
+              <option value="8">8s · Blitz</option>
+              <option value="10" selected>10s · Standard</option>
+              <option value="15">15s · Relaxed</option>
+            </select>
+          </div>
+          <div id="freshPurseWrap" class="hidden">
+            <label for="freshPurseInput" class="block font-mono-num text-[10px] uppercase tracking-widest font-bold text-neutral-400 mb-1.5">
+              STARTING PURSE (10–200 CR)
+            </label>
+            <div class="relative">
+              <span class="absolute left-3 top-1/2 -translate-y-1/2 text-xs font-mono-num font-bold text-[#facc15]">₹</span>
+              <input
+                id="freshPurseInput"
+                type="number"
+                min="10"
+                max="200"
+                step="0.5"
+                value="125"
+                placeholder="125"
+                class="w-full bg-[#07090f] border border-[#253047] focus:border-[#facc15] focus:outline-none pl-7 pr-10 py-2 text-xs font-mono-num text-white"
+              />
+              <span class="absolute right-3 top-1/2 -translate-y-1/2 text-[10px] font-mono-num text-neutral-500">CR</span>
+            </div>
+          </div>
+        </div>
+
+        <!-- Mode 3: Per-Team Purse Editor -->
+        <div id="miniPurseEditorWrap" class="bg-[#07090f] border border-[#1d2536] p-4 space-y-2.5">
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <span class="font-mono-num text-[10px] uppercase tracking-widest font-bold text-[#facc15]">MODE 3 TEAM PURSES (OFFICIAL 2026 · EDITABLE UP TO ₹200 CR)</span>
+              <p class="text-[11px] text-neutral-500 mt-0.5">MI's official IPL 2026 purse was ₹2.75 Cr (20 players retained). Edit any team below if needed.</p>
+            </div>
+            <button id="resetMiniPursesBtn" class="px-2.5 py-1 text-[10px] font-mono-num font-bold uppercase bg-[#131a2b] hover:bg-[#1e2942] border border-[#2d3850] text-neutral-300">
+              Reset Official 2026
+            </button>
+          </div>
+          <div id="miniPurseInputsGrid" class="grid grid-cols-2 sm:grid-cols-5 gap-2"></div>
+        </div>
+
+        <!-- Franchise Picker -->
+        <div>
+          <div class="flex flex-wrap items-center justify-between gap-2 mb-2">
+            <label class="font-mono-num text-[10px] uppercase tracking-widest font-bold text-neutral-400">CLAIM YOUR FRANCHISE</label>
+            <div class="flex items-center gap-3 font-mono-num text-xs">
+              <span id="lobbyJoinedCount" class="hidden font-bold text-[#22c55e]"></span>
+              <span id="selectedTeamLabel" class="font-bold text-[#facc15]">Selected: CSK</span>
+            </div>
+          </div>
+          <div id="lobbyTeamGrid" class="grid grid-cols-2 sm:grid-cols-5 gap-2"></div>
+        </div>
+
+        <div class="pt-4 flex flex-wrap items-center justify-between gap-3 border-t border-[#1d2536]">
+          <p class="font-mono-num text-[11px] text-neutral-500">
+            SQUAD 18–25 · MAX 8 OS · RESERVE GUARD · CUSTOM BID LADDER
+          </p>
+          <button id="startAuctionBtn" class="stadium-bid-btn px-8 py-3 text-xl">
+            START AUCTION →
+          </button>
+        </div>
+      </div>
+    </section>
+
+    <!-- 2. MODE 2 PRE-AUCTION RETENTION PICKER -->
+    <section id="viewRetention" class="hidden max-w-5xl mx-auto">
+      <div class="term-panel border-t-2 border-t-purple-500 p-6 space-y-5">
+        <div class="flex flex-wrap items-center justify-between gap-3 pb-4 border-b border-[#1d2536]">
+          <div>
+            <div class="font-mono-num text-[10px] uppercase tracking-widest font-bold text-purple-400">MODE 2 · PRE-AUCTION RETENTIONS</div>
+            <h2 class="font-display text-3xl text-white uppercase mt-0.5">Select Up to 3 Retentions</h2>
+            <p id="retentionSummaryText" class="font-mono-num text-xs text-neutral-400 mt-1"></p>
+          </div>
+          <div class="flex items-center gap-2">
+            <button id="backToLobbyBtn" class="px-4 py-2 text-xs font-mono-num font-bold uppercase bg-[#101522] hover:bg-[#182034] border border-[#253047] text-neutral-300">
+              ← Back
+            </button>
+            <button id="launchFromRetentionBtn" class="stadium-bid-btn px-6 py-2.5 text-lg">
+              START FLOOR →
+            </button>
+          </div>
+        </div>
+
+        <div id="retentionTeamTabs" class="flex flex-wrap gap-1.5"></div>
+        <div id="retentionPlayerGrid" class="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-2"></div>
+      </div>
+    </section>
+
+    <!-- 3. 3-PANE STADIUM TRADING FLOOR -->
+    <section id="viewFloor" class="hidden grid grid-cols-1 lg:grid-cols-12 gap-px bg-[#1d2536] border border-[#1d2536]">
+      <!-- LEFT PANE: 10 FRANCHISES WATCHLIST (Trading Terminal Style) -->
+      <aside class="lg:col-span-3 bg-[#0c101a] flex flex-col order-2 lg:order-1">
+        <div class="term-head px-3.5 py-2.5 flex items-center justify-between">
+          <span>FRANCHISES (10)</span>
+          <span>PURSE / SQ</span>
+        </div>
+        <div id="franchiseGrid" class="grid grid-cols-2 lg:grid-cols-1 gap-px bg-[#161d2c] flex-1"></div>
+      </aside>
+
+      <!-- CENTER PANE: STADIUM FLOODLIGHT PODIUM + BID EXECUTION -->
+      <div class="lg:col-span-6 bg-[#07090f] flex flex-col order-1 lg:order-2">
+        <!-- Status & Timer Strip -->
+        <div class="bg-[#0c101a] border-b border-[#1d2536] px-4 py-2.5 flex items-center justify-between gap-3">
+          <div class="min-w-0">
+            <div class="flex flex-wrap items-center gap-2">
+              <span class="w-2 h-2 rounded-full bg-[#22c55e] animate-pulse shrink-0"></span>
+              <span id="activeSetBadge" class="hidden font-mono-num text-[10px] font-bold uppercase tracking-widest text-[#facc15]"></span>
+            </div>
+            <p id="statusText" class="font-mono-num text-[11px] text-neutral-400 mt-0.5 truncate"></p>
+          </div>
+          <div class="text-right shrink-0">
+            <div class="font-mono-num text-[9px] uppercase tracking-widest text-neutral-500">HAMMER</div>
+            <div id="timerReadout" class="text-xl font-mono-num font-extrabold text-[#facc15] leading-none mt-0.5">10s</div>
+          </div>
+        </div>
+        <div class="w-full h-1 bg-[#161d2c] overflow-hidden">
+          <div id="timerProgressBar" class="h-full bg-[#facc15] transition-all duration-200" style="width: 100%"></div>
+        </div>
+
+        <!-- Mode 2 RTM Decision Banner -->
+        <div id="rtmBanner" class="hidden bg-purple-950/60 border-b border-purple-500/50 px-5 py-3.5 flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <span class="font-mono-num text-[10px] uppercase tracking-widest font-bold text-purple-300">RIGHT TO MATCH (RTM)</span>
+            <p id="rtmBannerText" class="text-xs font-semibold text-white mt-0.5"></p>
+          </div>
+          <div class="flex items-center gap-2">
+            <button id="useRtmBtn" class="px-4 py-2 text-xs font-mono-num font-extrabold uppercase bg-purple-500 hover:bg-purple-400 text-neutral-950">
+              USE RTM
+            </button>
+            <button id="passRtmBtn" class="px-3.5 py-2 text-xs font-mono-num font-bold uppercase bg-[#101522] hover:bg-[#1a2236] text-neutral-300 border border-[#2d3850]">
+              PASS
+            </button>
+          </div>
+        </div>
+
+        <!-- Stadium Podium Active Player Stage -->
+        <div id="playerStage" class="p-3.5 sm:p-6 relative overflow-hidden"></div>
+
+        <!-- Order Execution Bar (Sticky thumb-bar on mobile, docked on desktop) -->
+        <div class="mt-auto sticky bottom-0 lg:static z-20 bg-[#0c101a]/95 backdrop-blur border-t-2 lg:border-t border-[#253047] lg:border-[#1d2536] p-3 sm:p-5 pb-[max(12px,env(safe-area-inset-bottom))] space-y-2.5 sm:space-y-3 shadow-[0_-8px_24px_rgba(0,0,0,0.65)] lg:shadow-none">
+          <div class="flex items-center justify-between font-mono-num text-[10px] sm:text-[11px]">
+            <span class="uppercase tracking-widest text-neutral-500 font-bold">ORDER EXECUTION</span>
+            <span id="nextBidLabel" class="font-bold text-[#22c55e]">Next Bid: —</span>
+          </div>
+
+          <div class="grid grid-cols-12 gap-2 sm:gap-2.5">
+            <button id="myBidBtn" class="stadium-bid-btn col-span-8 px-3 sm:px-5 py-3.5 min-h-[50px] text-lg sm:text-2xl disabled:cursor-not-allowed">
+              BID NOW
+            </button>
+            <button id="skipPlayerBtn" class="col-span-4 px-2 sm:px-4 py-3.5 min-h-[50px] text-[11px] sm:text-xs font-mono-num font-bold uppercase tracking-wider bg-[#101522] hover:bg-rose-950/60 hover:border-rose-500/50 hover:text-rose-300 disabled:opacity-35 disabled:cursor-not-allowed border border-[#253047] text-neutral-300 transition">
+              SKIP LOT
+            </button>
+          </div>
+
+          <!-- Local Mode Simulator -->
+          <div id="simBidsWrap" class="pt-3 border-t border-[#1d2536]">
+            <div class="font-mono-num text-[10px] uppercase tracking-widest text-neutral-500 font-bold mb-2">SIMULATE OTHER FRANCHISES (LOCAL MODE)</div>
+            <div id="bidButtonsGrid" class="grid grid-cols-2 sm:grid-cols-5 gap-1.5"></div>
+          </div>
+        </div>
+      </div>
+
+      <!-- RIGHT PANE: LIVE ORDER BOOK + MY SQUAD PORTFOLIO -->
+      <aside class="lg:col-span-3 bg-[#0c101a] flex flex-col divide-y divide-[#1d2536] order-3">
+        <!-- Live Bid Order Book -->
+        <div class="flex flex-col">
+          <div class="term-head px-3.5 py-2.5 flex items-center justify-between">
+            <span>BID ORDER BOOK</span>
+            <span class="text-[#22c55e]">LIVE</span>
+          </div>
+          <ul id="bidLogList" class="divide-y divide-[#161d2c] max-h-48 overflow-y-auto px-3 py-1 font-mono-num text-xs"></ul>
+        </div>
+
+        <!-- My Squad Portfolio (Always Visible on Floor) -->
+        <div class="flex flex-col flex-1">
+          <div id="mySquadHeaderCard" class="p-3.5 border-b border-[#1d2536] bg-[#101522]"></div>
+          <div id="mySquadFilterPills" class="flex flex-wrap items-center gap-1 p-2.5 border-b border-[#161d2c]"></div>
+          <div id="mySquadList" class="flex-1 max-h-72 overflow-y-auto divide-y divide-[#161d2c] px-3 py-1"></div>
+        </div>
+      </aside>
+    </section>
+
+    <!-- 4. RETAINED SQUADS TAB -->
+    <section id="viewRetained" class="hidden">
+      <div class="term-panel border-t-2 border-t-[#facc15] p-5">
+        <div class="flex flex-wrap items-center justify-between gap-3 pb-4 mb-4 border-b border-[#1d2536]">
+          <div>
+            <h2 class="font-display text-2xl text-white uppercase">IPL 2026 Retained Squads</h2>
+            <p class="font-mono-num text-[11px] text-neutral-500 mt-0.5">OFFICIAL RETAINED ROSTERS BY FRANCHISE</p>
+          </div>
+          <select id="retainedTeamFilter" class="bg-[#07090f] border border-[#253047] px-3 py-1.5 text-xs font-mono-num text-white">
+            <option value="ALL">ALL 10 FRANCHISES</option>
+            <option value="CSK">CSK</option>
+            <option value="DC">DC</option>
+            <option value="GT">GT</option>
+            <option value="KKR">KKR</option>
+            <option value="LSG">LSG</option>
+            <option value="MI">MI</option>
+            <option value="PBKS">PBKS</option>
+            <option value="RCB">RCB</option>
+            <option value="RR">RR</option>
+            <option value="SRH">SRH</option>
+          </select>
+        </div>
+        <div id="retainedByFranchiseGrid" class="grid grid-cols-1 md:grid-cols-2 gap-4"></div>
+      </div>
+    </section>
+
+    <!-- 5. AUCTION POOL TAB -->
+    <section id="viewPool" class="hidden">
+      <div class="term-panel border-t-2 border-t-[#facc15] p-5">
+        <div class="flex flex-wrap items-center justify-between gap-3 pb-4 mb-4 border-b border-[#1d2536]">
+          <div>
+            <h2 class="font-display text-2xl text-white uppercase">Remaining Auction Pool</h2>
+            <p class="font-mono-num text-[11px] text-neutral-500 mt-0.5">FILTER BY SET, ROLE, OR PLAYER NAME</p>
+          </div>
+          <div class="flex items-center gap-2">
+            <input id="poolSearchInput" type="text" placeholder="Search player / country..." class="bg-[#07090f] border border-[#253047] px-3 py-1.5 text-xs font-mono-num text-white placeholder-neutral-600" />
+            <select id="poolRoleFilter" class="bg-[#07090f] border border-[#253047] px-3 py-1.5 text-xs font-mono-num text-white">
+              <option value="ALL">ALL ROLES</option>
+              <option value="BAT">BAT</option>
+              <option value="WK">WK</option>
+              <option value="AR">AR</option>
+              <option value="BOWL">BOWL</option>
+            </select>
+          </div>
+        </div>
+        <div id="poolSetPills" class="flex flex-wrap gap-1.5 mb-4"></div>
+
+        <div class="overflow-x-auto">
+          <table class="w-full text-left text-xs font-mono-num">
+            <thead class="text-[10px] uppercase tracking-wider text-neutral-500 border-b border-[#2d3850]">
+              <tr>
+                <th class="py-2 pr-3">Player</th>
+                <th class="py-2 px-2">Set</th>
+                <th class="py-2 px-2">Role</th>
+                <th class="py-2 px-2">Country</th>
+                <th class="py-2 px-2">Base</th>
+                <th class="py-2 pl-2 text-right">T20 Rating</th>
+              </tr>
+            </thead>
+            <tbody id="poolTableBody" class="divide-y divide-[#161d2c]"></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <!-- 6. SOLD TAB -->
+    <section id="viewSold" class="hidden">
+      <div class="term-panel border-t-2 border-t-[#22c55e] p-5">
+        <h2 class="font-display text-2xl text-white uppercase pb-3 mb-3 border-b border-[#1d2536]">Executed Trades · Sold Players</h2>
+        <div class="overflow-x-auto">
+          <table class="w-full text-left text-xs font-mono-num">
+            <thead class="text-[10px] uppercase tracking-wider text-neutral-500 border-b border-[#2d3850]">
+              <tr>
+                <th class="py-2 pr-3">Player</th>
+                <th class="py-2 px-2">Role</th>
+                <th class="py-2 px-2">Franchise</th>
+                <th class="py-2 px-2">Base</th>
+                <th class="py-2 pl-2 text-right">Sold Price</th>
+              </tr>
+            </thead>
+            <tbody id="soldTableBody" class="divide-y divide-[#161d2c]"></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <!-- 7. UNSOLD TAB -->
+    <section id="viewUnsold" class="hidden">
+      <div class="term-panel border-t-2 border-t-neutral-500 p-5">
+        <h2 class="font-display text-2xl text-white uppercase pb-3 mb-3 border-b border-[#1d2536]">Unsold Lots</h2>
+        <div class="overflow-x-auto">
+          <table class="w-full text-left text-xs font-mono-num">
+            <thead class="text-[10px] uppercase tracking-wider text-neutral-500 border-b border-[#2d3850]">
+              <tr>
+                <th class="py-2 pr-3">Player</th>
+                <th class="py-2 px-2">Role</th>
+                <th class="py-2 px-2">Country</th>
+                <th class="py-2 pl-2 text-right">Base Price</th>
+              </tr>
+            </thead>
+            <tbody id="unsoldTableBody" class="divide-y divide-[#161d2c]"></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <!-- 8. POST-AUCTION TEAM RATINGS & LEADERBOARD -->
+    <section id="viewRatings" class="hidden space-y-5">
+      <div id="ratingsHeroCard" class="term-panel border-t-2 border-t-[#facc15] p-5 flex flex-wrap items-center justify-between gap-4"></div>
+
+      <div class="term-panel p-5">
+        <div class="flex flex-wrap items-center justify-between gap-2 pb-3 mb-4 border-b border-[#1d2536]">
+          <div>
+            <h2 class="font-display text-2xl text-white uppercase">Franchise Rating Leaderboard</h2>
+            <p id="ratingsFormulaNote" class="font-mono-num text-[11px] text-neutral-500 mt-0.5">
+              Score = Weighted T20 Quality (AR ×1.15, WK ×1.10, BOWL ×1.05, BAT ×1.00) + Squad/OS Bonus + Value Bonus − Penalties
+            </p>
+          </div>
+          <span id="ratingsBaselineBadge" class="hidden font-mono-num px-2.5 py-1 text-[10px] font-bold uppercase bg-[#131a2b] text-[#facc15] border border-[#2d3850]">
+            Baseline Ratings
+          </span>
+        </div>
+        <div class="overflow-x-auto">
+          <table class="w-full text-left text-xs font-mono-num">
+            <thead class="text-[10px] uppercase tracking-wider text-neutral-500 border-b border-[#2d3850]">
+              <tr>
+                <th class="py-2 pr-2">#</th>
+                <th class="py-2 px-2">Franchise</th>
+                <th class="py-2 px-2">Squad (OS)</th>
+                <th class="py-2 px-2 text-right">Quality</th>
+                <th class="py-2 px-2 text-right">Bal+OS</th>
+                <th class="py-2 px-2 text-right">Value</th>
+                <th class="py-2 px-2 text-right">Penalty</th>
+                <th class="py-2 px-2 text-right">Score</th>
+                <th class="py-2 pl-3">Best Steal</th>
+              </tr>
+            </thead>
+            <tbody id="ratingsTableBody" class="divide-y divide-[#161d2c]"></tbody>
+          </table>
+        </div>
+      </div>
+
+      <div id="ratingsBreakdownGrid" class="grid grid-cols-1 md:grid-cols-2 gap-3"></div>
+    </section>
+  </main>
+
+  <!-- Squad Modal -->
+  <div id="squadModal" class="fixed inset-0 z-40 hidden bg-black/75 backdrop-blur-sm flex items-center justify-center p-4">
+    <div class="term-panel border-t-2 border-t-[#facc15] max-w-lg w-full max-h-[80vh] flex flex-col shadow-2xl">
+      <div class="p-4 bg-[#101522] border-b border-[#1d2536] flex items-center justify-between">
+        <div>
+          <h3 id="modalTeamName" class="font-display text-xl text-white uppercase">Team Squad</h3>
+          <p id="modalTeamMeta" class="font-mono-num text-[11px] text-neutral-400 mt-0.5"></p>
+        </div>
+        <button id="closeModalBtn" class="w-8 h-8 bg-[#182034] hover:bg-[#253047] text-white text-sm font-mono-num font-bold">✕</button>
+      </div>
+      <div id="modalSquadList" class="p-4 overflow-y-auto divide-y divide-[#161d2c] text-xs font-mono-num"></div>
+    </div>
+  </div>
+
+  <!-- Support Me Modal -->
+  <div id="supportModal" class="fixed inset-0 z-50 hidden bg-black/80 backdrop-blur-sm flex items-center justify-center p-4">
+    <div class="term-panel border-t-2 border-t-[#facc15] max-w-sm w-full shadow-2xl">
+      <div class="p-4 bg-[#101522] border-b border-[#1d2536] flex items-center justify-between">
+        <div>
+          <h3 class="font-display text-xl text-white uppercase">Support the Creator ♥</h3>
+          <p class="font-mono-num text-[10px] text-neutral-400 mt-0.5 uppercase tracking-wider">SCAN QR OR PAY VIA UPI</p>
+        </div>
+        <button id="closeSupportModalBtn" class="w-8 h-8 bg-[#182034] hover:bg-[#253047] text-white text-sm font-mono-num font-bold">✕</button>
+      </div>
+      <div class="p-5 flex flex-col items-center text-center space-y-4 bg-[#0c101a]">
+        <div class="p-2.5 bg-white border-2 border-[#facc15]">
+          <img src="./assets/support-qr.png" alt="UPI QR Code for lavany.jain25-3@okicici" class="w-52 h-52 object-contain" />
+        </div>
+        <div class="w-full bg-[#07090f] border border-[#253047] px-3 py-2.5 flex items-center justify-between gap-2">
+          <div class="text-left min-w-0">
+            <div class="font-mono-num text-[10px] uppercase tracking-widest text-neutral-500">UPI ID</div>
+            <div class="text-xs font-mono-num font-bold text-[#facc15] truncate">lavany.jain25-3@okicici</div>
+          </div>
+          <button id="copyUpiBtn" class="shrink-0 px-3 py-1.5 text-[11px] font-mono-num font-bold uppercase bg-[#facc15] hover:bg-[#fde047] text-[#07090f] transition">
+            Copy
+          </button>
+        </div>
+        <a
+          href="upi://pay?pa=lavany.jain25-3@okicici&pn=Lavany%20Jain&cu=INR"
+          class="stadium-bid-btn w-full py-3 text-lg block"
+        >
+          OPEN UPI APP →
+        </a>
+      </div>
+    </div>
+  </div>
+
+  <!-- Live Room Chat (Available only once room starts) -->
+  <div id="liveChatRoot" class="hidden">
+    <!-- Incoming Message Pop-Up Stack (auto-hides after 4.5s) -->
+    <div id="chatPopupStack" class="fixed bottom-[154px] lg:bottom-20 right-3 sm:right-4 z-40 flex flex-col items-end gap-2 w-[calc(100vw-24px)] max-w-[300px] pointer-events-none"></div>
+
+    <!-- Compact Live Chat Drawer -->
+    <div id="chatDrawer" class="hidden fixed bottom-[154px] lg:bottom-20 right-3 sm:right-4 z-40 w-[calc(100vw-24px)] max-w-[360px] h-[360px] max-h-[55dvh] sm:h-[420px] sm:max-h-none flex flex-col bg-[#0c101a] border border-[#2d3850] border-t-2 border-t-[#facc15] shadow-2xl">
+      <div class="px-3.5 py-2.5 bg-[#101522] border-b border-[#1d2536] flex items-center justify-between gap-2">
+        <div class="flex items-center gap-2">
+          <span class="w-2 h-2 rounded-full bg-[#22c55e] animate-pulse"></span>
+          <span class="font-mono-num text-[11px] font-extrabold uppercase tracking-widest text-[#facc15]">ROOM CHAT</span>
+          <span class="font-mono-num text-[10px] text-neutral-500">TEXT &amp; EMOJI</span>
+        </div>
+        <button id="chatCloseBtn" type="button" class="w-7 h-7 bg-[#182034] hover:bg-[#253047] text-white text-xs font-mono-num font-bold">✕</button>
+      </div>
+
+      <div id="chatMessagesList" class="flex-1 overflow-y-auto p-3 space-y-2 text-xs bg-[#07090f]"></div>
+
+      <!-- Quick Cricket Emoji Bar -->
+      <div id="chatEmojiBar" class="px-2.5 py-1.5 bg-[#0c101a] border-t border-[#1d2536] flex items-center justify-between gap-1 overflow-x-auto no-scrollbar">
+        <button type="button" data-chat-emoji="🏏" class="px-1.5 py-1 text-base hover:bg-[#182034] transition">🏏</button>
+        <button type="button" data-chat-emoji="🔥" class="px-1.5 py-1 text-base hover:bg-[#182034] transition">🔥</button>
+        <button type="button" data-chat-emoji="💰" class="px-1.5 py-1 text-base hover:bg-[#182034] transition">💰</button>
+        <button type="button" data-chat-emoji="😂" class="px-1.5 py-1 text-base hover:bg-[#182034] transition">😂</button>
+        <button type="button" data-chat-emoji="👏" class="px-1.5 py-1 text-base hover:bg-[#182034] transition">👏</button>
+        <button type="button" data-chat-emoji="😱" class="px-1.5 py-1 text-base hover:bg-[#182034] transition">😱</button>
+        <button type="button" data-chat-emoji="💀" class="px-1.5 py-1 text-base hover:bg-[#182034] transition">💀</button>
+        <button type="button" data-chat-emoji="🏆" class="px-1.5 py-1 text-base hover:bg-[#182034] transition">🏆</button>
+        <button type="button" data-chat-emoji="🤝" class="px-1.5 py-1 text-base hover:bg-[#182034] transition">🤝</button>
+        <button type="button" data-chat-emoji="⚡" class="px-1.5 py-1 text-base hover:bg-[#182034] transition">⚡</button>
+      </div>
+
+      <form id="chatForm" class="p-2.5 bg-[#101522] border-t border-[#1d2536] flex items-center gap-2">
+        <input
+          id="chatInput"
+          type="text"
+          maxlength="180"
+          autocomplete="off"
+          placeholder="Type message or emoji..."
+          class="flex-1 min-w-0 bg-[#07090f] border border-[#253047] focus:border-[#facc15] focus:outline-none px-3 py-2 text-xs text-white placeholder-neutral-500"
+        />
+        <button
+          type="submit"
+          class="shrink-0 px-3.5 py-2 text-xs font-mono-num font-extrabold uppercase tracking-wider bg-[#facc15] hover:bg-[#fde047] text-[#07090f] transition"
+        >
+          Send
+        </button>
+      </form>
+    </div>
+
+    <!-- Bottom-Right Yellow Floating Voice + Chat Control Bar -->
+    <div class="fixed bottom-[92px] lg:bottom-5 right-3 sm:right-4 z-40 flex items-center gap-1.5">
+      <!-- Optional Mic Toggle Button -->
+      <button
+        id="voiceMicBtn"
+        type="button"
+        title="Turn Mic On"
+        aria-label="Toggle Microphone"
+        class="relative flex items-center justify-center w-11 h-11 bg-[#0c101a]/95 hover:bg-[#182034] active:scale-95 text-[#facc15] border-2 border-[#facc15] shadow-[0_8px_20px_rgba(0,0,0,0.45)] transition"
+      >
+        <svg id="voiceMicIcon" xmlns="http://www.w3.org/2000/svg" class="w-5 h-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <line x1="2" y1="2" x2="22" y2="22"></line>
+          <path d="M18.89 13.23A7.12 7.12 0 0 0 19 12v-2"></path>
+          <path d="M5 10v2a7 7 0 0 0 12 5"></path>
+          <path d="M15 9.34V5a3 3 0 0 0-5.68-1.33"></path>
+          <path d="M9 9v3a3 3 0 0 0 5.12 2.12"></path>
+          <line x1="12" y1="19" x2="12" y2="22"></line>
+        </svg>
+        <span id="voiceMicLiveDot" class="hidden absolute top-1 right-1 w-2 h-2 rounded-full bg-[#22c55e] animate-pulse"></span>
+      </button>
+
+      <!-- Optional Speaker Toggle Button -->
+      <button
+        id="voiceSpeakerBtn"
+        type="button"
+        title="Turn Speaker On"
+        aria-label="Toggle Speaker"
+        class="relative flex items-center justify-center w-11 h-11 bg-[#0c101a]/95 hover:bg-[#182034] active:scale-95 text-[#facc15] border-2 border-[#facc15] shadow-[0_8px_20px_rgba(0,0,0,0.45)] transition"
+      >
+        <svg id="voiceSpeakerIcon" xmlns="http://www.w3.org/2000/svg" class="w-5 h-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"></polygon>
+          <line x1="23" y1="9" x2="17" y2="15"></line>
+          <line x1="17" y1="9" x2="23" y2="15"></line>
+        </svg>
+        <span id="voicePeerCountBadge" class="hidden absolute -top-1.5 -right-1.5 min-w-[18px] h-[18px] px-1 inline-flex items-center justify-center rounded-full bg-[#22c55e] text-[#05140a] text-[10px] font-mono-num font-extrabold leading-none">0</span>
+      </button>
+
+      <!-- Yellow Live Chat Button -->
+      <button
+        id="chatFabBtn"
+        type="button"
+        aria-label="Open Live Room Chat"
+        class="flex items-center gap-2 h-11 px-4 bg-[#facc15] hover:bg-[#fde047] active:scale-95 text-[#07090f] font-mono-num text-xs font-extrabold uppercase tracking-wider shadow-[0_8px_24px_rgba(250,204,21,0.35)] border border-[#fef08a] transition"
+      >
+        <svg xmlns="http://www.w3.org/2000/svg" class="w-4 h-4 shrink-0" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+          <path d="M20 2H4a2 2 0 0 0-2 2v18l4-4h14a2 2 0 0 0 2-2V4a2 2 0 0 0-2-2z"/>
+        </svg>
+        <span>CHAT</span>
+        <span id="chatUnreadBadge" class="hidden min-w-[18px] h-[18px] px-1 inline-flex items-center justify-center rounded-full bg-rose-600 text-white text-[10px] font-extrabold leading-none">0</span>
+      </button>
+    </div>
+  </div>
+
+  <script type="module" src="./js/app.js"></script>
+</body>
+</html>

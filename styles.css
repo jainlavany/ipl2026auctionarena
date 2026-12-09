@@ -1,0 +1,162 @@
+@import url('https://fonts.googleapis.com/css2?family=Anton&family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@500;600;700;800&display=swap');
+
+:root {
+  --bg: #07090f;
+  --panel: #0c101a;
+  --panel-alt: #101522;
+  --line: #1d2536;
+  --line-bright: #2d3850;
+  --text: #e5e7eb;
+  --muted: #7c879d;
+  --gold: #facc15;
+  --green: #22c55e;
+  --red: #ef4444;
+  --team-glow: #facc15;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+body {
+  font-family: 'Inter', system-ui, -apple-system, sans-serif;
+  background-color: var(--bg);
+  color: var(--text);
+  position: relative;
+  overflow-x: hidden;
+  -webkit-font-smoothing: antialiased;
+}
+
+/* Dynamic Stadium Floodlight Glow (shifts to leading franchise color) */
+body::before {
+  content: '';
+  position: fixed;
+  top: -190px;
+  left: 50%;
+  transform: translateX(-50%);
+  width: 960px;
+  height: 440px;
+  pointer-events: none;
+  z-index: 0;
+  background: radial-gradient(ellipse at center, color-mix(in srgb, var(--team-glow) 24%, transparent), transparent 68%);
+  transition: background 0.35s ease;
+}
+
+header, main, #liveTickerBar {
+  position: relative;
+  z-index: 1;
+}
+
+.font-display {
+  font-family: 'Anton', Impact, sans-serif;
+  letter-spacing: 0.03em;
+}
+
+.font-mono-num {
+  font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, monospace;
+  font-variant-numeric: tabular-nums;
+}
+
+.term-panel {
+  background: var(--panel);
+  border: 1px solid var(--line);
+}
+
+.term-head {
+  background: var(--panel-alt);
+  border-bottom: 1px solid var(--line);
+  font-family: 'JetBrains Mono', monospace;
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+
+.stadium-bid-btn {
+  background: var(--gold);
+  color: #07090f;
+  border: none;
+  font-family: 'Anton', Impact, sans-serif;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  clip-path: polygon(10px 0, 100% 0, calc(100% - 10px) 100%, 0 100%);
+  transition: transform 0.08s ease, background-color 0.15s ease;
+}
+
+.stadium-bid-btn:hover:not(:disabled) {
+  background: #fde047;
+}
+
+.stadium-bid-btn:active:not(:disabled) {
+  transform: scale(0.98);
+}
+
+.stadium-bid-btn:disabled {
+  background: #1d2536;
+  color: #64748b;
+  clip-path: none;
+}
+
+.team-row {
+  transition: background-color 0.12s ease, border-color 0.12s ease;
+}
+
+.team-row:hover {
+  background: #131a2b;
+}
+
+.bid-pulse {
+  animation: pulseBid 0.28s ease-out;
+}
+
+@keyframes pulseBid {
+  0% { transform: scale(1); }
+  45% { transform: scale(1.05); }
+  100% { transform: scale(1); }
+}
+
+/* Subtle terminal scrollbars */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+::-webkit-scrollbar-track {
+  background: #07090f;
+}
+::-webkit-scrollbar-thumb {
+  background: #232d42;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: #33415e;
+}
+
+/* Mobile-First Playability Enhancements */
+button, a {
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+
+@media (max-width: 640px) {
+  input, select {
+    font-size: 16px !important;
+  }
+}
+
+/* Live Chat Pop-up Animation */
+@keyframes chatPopIn {
+  0% { opacity: 0; transform: translateY(10px) scale(0.96); }
+  100% { opacity: 1; transform: translateY(0) scale(1); }
+}
+
+.chat-popup-card {
+  animation: chatPopIn 0.2s ease-out;
+}

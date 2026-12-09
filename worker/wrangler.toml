@@ -1,0 +1,16 @@
+name = "ipl-auction-2026-worker"
+main = "src/index.js"
+compatibility_date = "2026-01-01"
+
+[durable_objects]
+bindings = [
+  { name = "AUCTION_ROOMS", class_name = "AuctionRoom" }
+]
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["AuctionRoom"]
+
+# Set secrets before deploying (never commit keys):
+#   npx wrangler secret put SUPABASE_URL
+#   npx wrangler secret put SUPABASE_SERVICE_ROLE_KEY
