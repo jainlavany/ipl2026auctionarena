@@ -13,7 +13,7 @@ const DEFAULT_ICE_SERVERS = [
 ];
 
 let iceServers = DEFAULT_ICE_SERVERS;
-let myClientId = null;
+let myTeamId = null;
 let sendSignalFn = null;
 let onToastFn = () => {};
 let onVoiceUiChangeFn = () => {};
@@ -40,8 +40,8 @@ export function setVoiceIceServers(servers) {
   }
 }
 
-export function setVoiceClientId(clientId) {
-  myClientId = clientId || null;
+export function setVoiceTeamId(teamId) {
+  myTeamId = teamId || null;
 }
 
 export function getVoiceState() {
@@ -169,12 +169,12 @@ async function flushPendingCandidates(entry) {
   }
 }
 
-function getOrCreatePeer(peerClientId) {
-  if (peerMap.has(peerClientId)) return peerMap.get(peerClientId);
+function getOrCreatePeer(peerTeamId) {
+  if (peerMap.has(peerTeamId)) return peerMap.get(peerTeamId);
 
   const pc = new RTCPeerConnection({ iceServers });
-  const audioEl = ensureAudioElement(peerClientId);
-  const polite = String(myClientId || '') > String(peerClientId || '');
+  const audioEl = ensureAudioElement(peerTeamId);
+  const polite = String(myTeamId || '') > String(peerTeamId || '');
   const entry = {
     pc,
     audioEl,
@@ -185,7 +185,7 @@ function getOrCreatePeer(peerClientId) {
     pendingCandidates: [],
     iceRestarted: false
   };
-  peerMap.set(peerClientId, entry);
+  peerMap.set(peerTeamId, entry);
 
   if (localStream && localStream.getAudioTracks().length > 0) {
     pc.addTrack(localStream.getAudioTracks()[0], localStream);
@@ -208,7 +208,7 @@ function getOrCreatePeer(peerClientId) {
     if (candidate && sendSignalFn) {
       sendSignalFn({
         type: 'VOICE_SIGNAL',
-        targetClientId: peerClientId,
+        targetTeamId: peerTeamId,
         signal: { candidate }
       });
     }
@@ -223,7 +223,7 @@ function getOrCreatePeer(peerClientId) {
       if (sendSignalFn && pc.localDescription) {
         sendSignalFn({
           type: 'VOICE_SIGNAL',
-          targetClientId: peerClientId,
+          targetTeamId: peerTeamId,
           signal: { description: pc.localDescription }
         });
       }
@@ -255,7 +255,7 @@ function getOrCreatePeer(peerClientId) {
 }
 
 function syncConnectionsWithPeers() {
-  if (!myClientId || (!micOn && !speakerOn)) {
+  if (!myTeamId || (!micOn && !speakerOn)) {
     notifiedConnected = false;
     for (const pid of Array.from(peerMap.keys())) {
       closePeer(pid);
@@ -265,11 +265,11 @@ function syncConnectionsWithPeers() {
 
   const activeIds = new Set();
   for (const peer of latestPeers) {
-    if (!peer || !peer.clientId || peer.clientId === myClientId) continue;
+    if (!peer || !peer.teamId || peer.teamId === myTeamId) continue;
     const shouldConnect = (micOn && peer.speakerOn) || (speakerOn && peer.micOn);
     if (!shouldConnect) continue;
-    activeIds.add(peer.clientId);
-    getOrCreatePeer(peer.clientId);
+    activeIds.add(peer.teamId);
+    getOrCreatePeer(peer.teamId);
   }
 
   for (const pid of Array.from(peerMap.keys())) {
@@ -356,9 +356,9 @@ export function handleVoicePeersUpdate(peers) {
   onVoiceUiChangeFn();
 }
 
-export async function handleVoiceSignal({ fromClientId, signal }) {
-  if (!fromClientId || !signal || (!micOn && !speakerOn)) return;
-  const entry = getOrCreatePeer(fromClientId);
+export async function handleVoiceSignal({ fromTeamId, signal }) {
+  if (!fromTeamId || !signal || (!micOn && !speakerOn)) return;
+  const entry = getOrCreatePeer(fromTeamId);
   const { pc } = entry;
 
   try {
@@ -385,7 +385,7 @@ export async function handleVoiceSignal({ fromClientId, signal }) {
         if (sendSignalFn && pc.localDescription) {
           sendSignalFn({
             type: 'VOICE_SIGNAL',
-            targetClientId: fromClientId,
+            targetTeamId: fromTeamId,
             signal: { description: pc.localDescription }
           });
         }

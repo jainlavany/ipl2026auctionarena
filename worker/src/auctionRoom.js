@@ -30,7 +30,7 @@ export class AuctionRoom {
     this.rateMap = new Map(); // clientId -> { count, resetAt }
     this.chatRateMap = new Map(); // clientId -> lastChatMs
     this.chatHistory = []; // In-memory ring buffer (max 50 messages, zero DO storage cost)
-    this.voicePeers = new Map(); // clientId -> { clientId, teamId, ownerName, micOn, speakerOn }
+    this.voicePeers = new Map(); // teamId -> { teamId, ownerName, micOn, speakerOn } (never exposes private clientId)
     this.voiceRateMap = new Map(); // Separate burst bucket for WebRTC ICE/SDP signaling
     // Zero-wake hibernation keepalive: Cloudflare edge replies PONG without waking this DO!
     if (typeof this.ctx.setWebSocketAutoResponse === 'function' && typeof WebSocketRequestResponsePair !== 'undefined') {
@@ -289,8 +289,8 @@ export class AuctionRoom {
       clientId,
       reclaimedTeamId,
       isCreator: this.state.creatorClientId === clientId,
-      chatHistory: this.chatHistory,
-      voicePeers: Array.from(this.voicePeers.values()),
+      chatHistory: reclaimedTeamId ? this.chatHistory : [],
+      voicePeers: reclaimedTeamId ? Array.from(this.voicePeers.values()) : [],
       state: this.publicSnapshot()
     }));
 
@@ -374,10 +374,10 @@ export class AuctionRoom {
   async webSocketClose(ws) {
     const meta = ws.deserializeAttachment?.() || {};
     try { ws.close(1000, 'Client disconnected'); } catch {}
-    if (meta.clientId && this.voicePeers.has(meta.clientId)) {
-      const stillConnected = this.ctx.getWebSockets().some((s) => s !== ws && s.deserializeAttachment?.()?.clientId === meta.clientId);
+    if (meta.teamId && this.voicePeers.has(meta.teamId)) {
+      const stillConnected = this.ctx.getWebSockets().some((s) => s !== ws && s.deserializeAttachment?.()?.teamId === meta.teamId);
       if (!stillConnected) {
-        this.voicePeers.delete(meta.clientId);
+        this.voicePeers.delete(meta.teamId);
         this.broadcastVoicePeers();
       }
     }
@@ -637,6 +637,7 @@ export class AuctionRoom {
 
     const payload = JSON.stringify({ type: 'CHAT_MESSAGE', message });
     for (const sock of this.ctx.getWebSockets()) {
+      if (!sock.deserializeAttachment?.()?.teamId) continue; // Franchise owners only
       try { sock.send(payload); } catch {}
     }
   }
@@ -647,6 +648,7 @@ export class AuctionRoom {
       peers: Array.from(this.voicePeers.values())
     });
     for (const sock of this.ctx.getWebSockets()) {
+      if (!sock.deserializeAttachment?.()?.teamId) continue; // Franchise owners only
       try { sock.send(payload); } catch {}
     }
   }
@@ -658,11 +660,10 @@ export class AuctionRoom {
     const mic = Boolean(micOn);
     const speaker = Boolean(speakerOn);
     if (!mic && !speaker) {
-      this.voicePeers.delete(meta.clientId);
+      this.voicePeers.delete(meta.teamId);
     } else {
       const claim = this.state.claimedTeams?.[meta.teamId];
-      this.voicePeers.set(meta.clientId, {
-        clientId: meta.clientId,
+      this.voicePeers.set(meta.teamId, {
         teamId: meta.teamId,
         ownerName: claim?.ownerName || meta.teamId,
         micOn: mic,
@@ -672,20 +673,28 @@ export class AuctionRoom {
     this.broadcastVoicePeers();
   }
 
-  async handleVoiceSignal(ws, meta, { targetClientId, signal }) {
+  async handleVoiceSignal(ws, meta, { targetTeamId, signal }) {
     if (!this.state || this.state.phase === 'lobby') return;
     if (!meta.teamId || !meta.clientId) return;
-    if (typeof targetClientId !== 'string' || !signal || typeof signal !== 'object') return;
+    if (typeof targetTeamId !== 'string' || targetTeamId === meta.teamId) return;
+    if (!this.voicePeers.has(meta.teamId) || !this.voicePeers.has(targetTeamId)) return;
+    if (!signal || typeof signal !== 'object') return;
+    // Allow strictly WebRTC SDP description or ICE candidate payloads only
+    const safeSignal = signal.description
+      ? { description: signal.description }
+      : signal.candidate
+        ? { candidate: signal.candidate }
+        : null;
+    if (!safeSignal) return;
 
     const payload = JSON.stringify({
       type: 'VOICE_SIGNAL',
-      fromClientId: meta.clientId,
       fromTeamId: meta.teamId,
-      signal
+      signal: safeSignal
     });
     for (const sock of this.ctx.getWebSockets()) {
       const sMeta = sock.deserializeAttachment?.() || {};
-      if (sMeta.clientId === targetClientId) {
+      if (sMeta.teamId === targetTeamId) {
         try { sock.send(payload); } catch {}
         break;
       }

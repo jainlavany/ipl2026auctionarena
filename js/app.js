@@ -17,7 +17,7 @@ import {
 import { clampCustomPurseLakhs, MAX_CUSTOM_PURSE_CR, MIN_CUSTOM_PURSE_CR } from './rules.js';
 import { connectRoom, disconnectRoom, isConnected, sendAction } from './network.js';
 import { openSquadModal, render, renderChatWidget, renderVoiceControls, showChatPopup, showToast } from './ui.js';
-import { cleanupVoice, getVoiceState, handleVoicePeersUpdate, handleVoiceSignal, initVoice, setVoiceClientId, toggleMic, toggleSpeaker } from './voice.js';
+import { cleanupVoice, getVoiceState, handleVoicePeersUpdate, handleVoiceSignal, initVoice, setVoiceTeamId, toggleMic, toggleSpeaker } from './voice.js';
 
 let soundEnabled = true;
 let audioCtx = null;
@@ -116,7 +116,7 @@ function connectToLiveServer(roomCode, action = 'create') {
       state.roomCode = roomCode;
       setCookie('ipl_last_room', roomCode, 12);
       state.myClientId = msg.clientId;
-      setVoiceClientId(msg.clientId);
+      if (msg.reclaimedTeamId) setVoiceTeamId(msg.reclaimedTeamId);
       if (Array.isArray(msg.voicePeers)) handleVoicePeersUpdate(msg.voicePeers);
       state.isRoomCreator = Boolean(msg.isCreator);
       state.chatMessages = Array.isArray(msg.chatHistory) ? msg.chatHistory : [];
@@ -137,6 +137,7 @@ function connectToLiveServer(roomCode, action = 'create') {
       if (teamId) {
         state.myTeamId = teamId;
         state.retentionSelectedTeamId = teamId;
+        setVoiceTeamId(teamId);
         render();
       }
     },
@@ -179,7 +180,7 @@ function connectToLiveServer(roomCode, action = 'create') {
     onClose: () => {
       stopLiveDisplayTicker();
       cleanupVoice(false);
-      setVoiceClientId(null);
+      setVoiceTeamId(null);
       state.myClientId = null;
     }
   });
@@ -646,7 +647,7 @@ function attachListeners() {
 
   document.getElementById('resetBtn').addEventListener('click', () => {
     cleanupVoice(true);
-    setVoiceClientId(null);
+    setVoiceTeamId(null);
     disconnectRoom();
     deleteCookie('ipl_last_room');
     stopLiveDisplayTicker();
